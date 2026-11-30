@@ -43,6 +43,14 @@ native boundary owner. Scope execution preserves terminal handles, IPC,
 environment, working directory, and inherited resource limits. Linux refuses
 an unbounded JavaScript Worker fallback when subprocess startup fails.
 
+Ending a call, and the startup sweeps of leftover tool slices, stop the slice
+and unlink its runtime `TasksMax` drop-in themselves. They never reload or
+revert the systemd user manager: a full reload re-announces every unit on the
+bus, and the drop-in of a stopped transient slice is inert. If the manager's
+runtime directory is not accessible, the drop-in stays and one debug note is
+written to stderr per process. `OMP_TOOL_SLICE_SWEEP=0` skips only the startup
+sweep, for shell tests; limit enforcement is unchanged.
+
 Local bash commands carry `OMP_SESSION_ID`. The native boundary binds its first
 launch to `omp-tool-<h12>.slice`, using a child named
 `omp-tool-<h12>-call-<pid>-<id>.slice`, where `h12` is the first 12 hex characters
