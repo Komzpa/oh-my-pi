@@ -9,6 +9,8 @@
 //! External programs run as transient scopes beneath that slice, so their
 //! descendants and forks are counted together by cgroup v2. Scopes preserve
 //! inherited descriptors, resource limits, and the caller's environment.
+//! A scope per child cannot enforce one shared per-tool `TasksMax` across all
+//! commands; the parent slice enforces the aggregate limit.
 //! The kernel limit is read back before user code runs; unavailable or
 //! mismatched enforcement fails closed. Dropping the owner stops only its
 //! transient slice and all remaining descendants.
@@ -674,21 +676,11 @@ impl Drop for ToolProcessLimit {
 		#[cfg(target_os = "linux")]
 		{
 			let slice = state.expect("created state").slice.clone();
-			let systemctl = systemctl_bin().clone();
 			// Never block the dropping thread: this runs on the JS event loop
 			// (`ToolResourceScope::close`), async workers, and scope guards.
 			// Teardown is best-effort; `TimeoutStopSec` bounds it server-side.
 			let _ = std::thread::spawn(move || {
-				let _ = systemd_user_manager_command(&systemctl)
-					.args(["--user", "stop", &slice])
-					.status();
-				// `set-property --runtime` writes `<slice>.d/` under the manager's
-				// runtime directory, and `stop` does not remove it.
-				// Revert after stop so the drop-in does not outlive the
-				// call.
-				let _ = systemd_user_manager_command(&systemctl)
-					.args(["--user", "revert", &slice])
-					.output();
+				teardown_slice(&user_control_dir(), &slice, &mut run_user_manager);
 			});
 		}
 	}
@@ -724,13 +716,109 @@ fn systemd_property(unit: &str, property: &str) -> io::Result<String> {
 #[cfg(all(target_os = "linux", not(test)))]
 static SWEEP_ONCE: std::sync::Once = std::sync::Once::new();
 
-/// Batch size for `systemctl revert`: one manager call per chunk, never per
+/// Batch size for `systemctl stop`: one manager call per chunk, never per
 /// unit.
 #[cfg(target_os = "linux")]
 const REVERT_BATCH: usize = 200;
 
+/// Manager runtime directory holding `set-property --runtime` drop-ins.
+#[cfg(target_os = "linux")]
+fn user_control_dir() -> std::path::PathBuf {
+	// SAFETY: geteuid has no preconditions and does not access pointers.
+	let uid = unsafe { libc::geteuid() };
+	let (runtime_dir, _) = systemd_user_manager_env(None, uid);
+	std::path::Path::new(&runtime_dir).join("systemd/user.control")
+}
+
+/// Run `systemctl --user <args>`; whether it succeeded. The one manager entry
+/// for teardown and the sweeps' stop, so tests substitute a capturing fake.
+#[cfg(target_os = "linux")]
+fn run_user_manager(args: &[&str]) -> io::Result<std::process::Output> {
+	systemd_user_manager_command(systemctl_bin())
+		.arg("--user")
+		.args(args)
+		.output()
+}
+
+/// Stop one tool slice, then unlink its runtime drop-in. A failed stop keeps
+/// the drop-in.
+#[cfg(target_os = "linux")]
+fn teardown_slice(
+	control: &std::path::Path,
+	slice: &str,
+	manager: &mut impl FnMut(&[&str]) -> io::Result<std::process::Output>,
+) {
+	if manager(&["stop", slice]).is_ok_and(|output| output.status.success()) {
+		remove_runtime_dropin_in(control, slice);
+	}
+}
+
+/// One stderr debug note per process when a drop-in cannot be removed. The
+/// manager runtime directory may be absent, hidden or read-only; the drop-in
+/// then stays, and no reload or revert is attempted in its place.
+#[cfg(target_os = "linux")]
+fn note_dropin_left(what: &str, error: &io::Error) {
+	static NOTED: std::sync::Once = std::sync::Once::new();
+	#[cfg(test)]
+	NOTES.with(|notes| notes.borrow_mut().push(format!("{what}: {error}")));
+	NOTED.call_once(|| {
+		eprintln!("omp: debug: left tool slice runtime drop-in {what} in place: {error}");
+	});
+}
+
+// Test-only: every note requested on this thread, since the `Once` is
+// process-wide.
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+	static NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+	static UNLINK_FAULT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Remove the runtime `TasksMax` drop-in of a stopped tool slice by unlinking
+/// it. This never asks the manager to reload or revert: a full reload
+/// re-announces every unit on the bus, and the drop-in of a stopped transient
+/// slice is inert. An absent or inaccessible control directory, or a failed
+/// unlink, leaves the drop-in with a debug note; only a missing drop-in under
+/// a reachable control directory counts as already removed.
+#[cfg(target_os = "linux")]
+fn remove_runtime_dropin_in(control: &std::path::Path, unit: &str) {
+	let dir = control.join(format!("{unit}.d"));
+	match unlink_tasks_max(&dir) {
+		Ok(()) => {},
+		Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+		Err(error) => {
+			note_dropin_left(unit, &error);
+			return;
+		},
+	}
+	let result = match std::fs::remove_dir(&dir) {
+		Ok(()) => Ok(()),
+		// Another override remains.
+		Err(error) if error.raw_os_error() == Some(libc::ENOTEMPTY) => Ok(()),
+		Err(error) => Err(error),
+	};
+	let Err(error) = result else { return };
+	if error.kind() == io::ErrorKind::NotFound && std::fs::metadata(control).is_ok() {
+		return;
+	}
+	note_dropin_left(unit, &error);
+}
+
+#[cfg(target_os = "linux")]
+fn unlink_tasks_max(dir: &std::path::Path) -> io::Result<()> {
+	#[cfg(test)]
+	if let Some(errno) = UNLINK_FAULT.with(std::cell::Cell::get) {
+		return Err(io::Error::from_raw_os_error(errno));
+	}
+	std::fs::remove_file(dir.join("50-TasksMax.conf"))
+}
+
 #[cfg(all(target_os = "linux", not(test)))]
 fn sweep_once_in_background() {
+	// Test-only opt-out for shell tests; limit enforcement is unaffected.
+	if std::env::var_os("OMP_TOOL_SLICE_SWEEP").is_some_and(|value| value == "0") {
+		return;
+	}
 	SWEEP_ONCE.call_once(|| {
 		let spawned = std::thread::Builder::new()
 			.name("omp-tool-dropin-sweep".into())
@@ -786,7 +874,7 @@ fn process_alive(pid: u32) -> bool {
 	}
 }
 
-/// Unit names whose drop-in may be reverted: the owner process is gone and the
+/// Unit names whose drop-in may be removed: the owner process is gone and the
 /// unit is not active. Any other name is never returned.
 #[cfg(target_os = "linux")]
 fn stale_call_slice_units<'a>(
@@ -897,10 +985,9 @@ fn empty_leaked_slice_units(units: &[SliceInfo], is_alive: impl Fn(u32) -> bool)
 	chosen
 }
 
-/// `omp-tool-*` slices known to the manager, with emptiness from
-/// `TasksCurrent`.
+/// `omp-tool-*` slices known to the manager.
 #[cfg(all(target_os = "linux", not(test)))]
-fn tool_slice_infos() -> io::Result<Vec<SliceInfo>> {
+fn tool_slice_names() -> io::Result<Vec<String>> {
 	let list = systemd_user_manager_command(systemctl_bin())
 		.args(["--user", "list-units", "--type=slice", "--all", "--no-legend", "--plain"])
 		.output()?;
@@ -910,12 +997,17 @@ fn tool_slice_infos() -> io::Result<Vec<SliceInfo>> {
 			String::from_utf8_lossy(&list.stderr).trim()
 		)));
 	}
-	let names: Vec<String> = String::from_utf8_lossy(&list.stdout)
+	Ok(String::from_utf8_lossy(&list.stdout)
 		.lines()
 		.filter_map(|line| line.split_whitespace().next())
 		.filter(|name| is_tool_slice_name(name))
 		.map(str::to_owned)
-		.collect();
+		.collect())
+}
+
+/// Read emptiness and age from the manager for the given exact unit names.
+#[cfg(target_os = "linux")]
+fn tool_slice_infos(names: &[String], min_age_us: u64) -> io::Result<Vec<SliceInfo>> {
 	let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
 	// SAFETY: `now` is a valid out-pointer for the duration of the call.
 	let clock_ok = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) } == 0;
@@ -957,34 +1049,51 @@ fn tool_slice_infos() -> io::Result<Vec<SliceInfo>> {
 				&& prop("ActiveState") == Some("active")
 				&& prop("TasksCurrent") == Some("0")
 				&& started != 0
-				&& now_us.saturating_sub(started) >= EMPTY_SLICE_MIN_AGE_US;
+				&& now_us.saturating_sub(started) >= min_age_us;
 			infos.push(SliceInfo { name: id.to_owned(), empty });
 		}
 	}
 	Ok(infos)
 }
 
-/// Stops and reverts leaked empty tool slices (and their implicit parents)
-/// whose owner pids are gone. Called once per process from
-/// [`sweep_once_in_background`], after the drop-in sweep.
+/// Stop `chunk` with one manager call; on success unlink each drop-in.
+#[cfg(target_os = "linux")]
+fn stop_and_unlink(
+	control: &std::path::Path,
+	chunk: &[String],
+	manager: &mut impl FnMut(&[&str]) -> io::Result<std::process::Output>,
+) -> io::Result<()> {
+	let mut args = vec!["stop"];
+	args.extend(chunk.iter().map(String::as_str));
+	let result = manager(&args)?;
+	if result.status.success() {
+		for unit in chunk {
+			remove_runtime_dropin_in(control, unit);
+		}
+	} else {
+		eprintln!(
+			"omp: could not stop {} empty tool slices: {}",
+			chunk.len(),
+			String::from_utf8_lossy(&result.stderr).trim()
+		);
+	}
+	Ok(())
+}
+
+/// Stops leaked empty tool slices (and their implicit parents) whose owner
+/// pids are gone, then removes their runtime drop-ins. Called once per
+/// process from [`sweep_once_in_background`], after the drop-in sweep.
 #[cfg(all(target_os = "linux", not(test)))]
 fn sweep_empty_slices() -> io::Result<()> {
-	let infos = tool_slice_infos()?;
-	let chosen = empty_leaked_slice_units(&infos, process_alive);
+	let infos = tool_slice_infos(&tool_slice_names()?, EMPTY_SLICE_MIN_AGE_US)?;
+	sweep_empty_slice_infos(&infos)
+}
+
+#[cfg(target_os = "linux")]
+fn sweep_empty_slice_infos(infos: &[SliceInfo]) -> io::Result<()> {
+	let chosen = empty_leaked_slice_units(infos, process_alive);
 	for chunk in chosen.chunks(REVERT_BATCH) {
-		for verb in ["stop", "revert"] {
-			let result = systemd_user_manager_command(systemctl_bin())
-				.args(["--user", verb])
-				.args(chunk)
-				.output()?;
-			if !result.status.success() {
-				eprintln!(
-					"omp: could not {verb} {} empty tool slices: {}",
-					chunk.len(),
-					String::from_utf8_lossy(&result.stderr).trim()
-				);
-			}
-		}
+		stop_and_unlink(&user_control_dir(), chunk, &mut run_user_manager)?;
 	}
 	Ok(())
 }
@@ -1009,28 +1118,31 @@ fn active_slice_units() -> io::Result<std::collections::HashSet<String>> {
 		.collect())
 }
 
-/// Reverts drop-ins of tool-call slices whose owner process is gone and whose
+/// Removes drop-ins of tool-call slices whose owner process is gone and whose
 /// unit is inactive. Called once per process from [`sweep_once_in_background`].
 #[cfg(all(target_os = "linux", not(test)))]
 fn sweep_stale_call_dropins() -> io::Result<()> {
-	// SAFETY: geteuid has no preconditions and does not access pointers.
-	let uid = unsafe { libc::geteuid() };
-	let (runtime_dir, _) = systemd_user_manager_env(None, uid);
-	sweep_stale_call_dropins_in(&std::path::Path::new(&runtime_dir).join("systemd/user.control"))
+	sweep_stale_call_dropins_in(&user_control_dir(), active_slice_units)
 }
 
 /// Sweep over an explicit `user.control` directory; tests pass a temp
-/// directory.
+/// directory and a fake active-unit lister.
 #[cfg(target_os = "linux")]
 #[allow(
 	clippy::case_sensitive_file_extension_comparisons,
 	reason = "systemd unit type suffixes are lowercase by definition"
 )]
-fn sweep_stale_call_dropins_in(control: &std::path::Path) -> io::Result<()> {
+fn sweep_stale_call_dropins_in(
+	control: &std::path::Path,
+	list_active: impl FnOnce() -> io::Result<std::collections::HashSet<String>>,
+) -> io::Result<()> {
 	let entries = match std::fs::read_dir(control) {
 		Ok(entries) => entries,
-		Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-		Err(error) => return Err(error),
+		Err(error) => {
+			// Absent or hidden control directory: nothing can be unlinked.
+			note_dropin_left("sweep (control directory)", &error);
+			return Ok(());
+		},
 	};
 	let mut dropins = Vec::new();
 	for entry in entries {
@@ -1045,22 +1157,12 @@ fn sweep_stale_call_dropins_in(control: &std::path::Path) -> io::Result<()> {
 	if dropins.is_empty() {
 		return Ok(());
 	}
-	let active = active_slice_units()?;
+	let active = list_active()?;
 	let stale = stale_call_slice_units(dropins.iter().map(String::as_str), process_alive, |unit| {
 		active.contains(unit)
 	});
-	for chunk in stale.chunks(REVERT_BATCH) {
-		let result = systemd_user_manager_command(systemctl_bin())
-			.args(["--user", "revert"])
-			.args(chunk)
-			.output()?;
-		if !result.status.success() {
-			eprintln!(
-				"omp: could not revert {} stale tool slice drop-ins: {}",
-				chunk.len(),
-				String::from_utf8_lossy(&result.stderr).trim()
-			);
-		}
+	for unit in stale {
+		remove_runtime_dropin_in(control, unit);
 	}
 	Ok(())
 }
@@ -1873,6 +1975,27 @@ print('priority-ok')
 				.limit_was_hit()
 				.expect("read neighboring pids.events")
 		);
+
+		let dropins = [&process_limit, &neighbor].map(|limit| {
+			let slice = limit.state.lock().expect("state").slice.clone();
+			runtime_dropin(&slice).join("50-TasksMax.conf")
+		});
+		for dropin in &dropins {
+			assert!(dropin.exists(), "runtime drop-in missing: {}", dropin.display());
+		}
+		drop(process_limit);
+		drop(neighbor);
+		let deadline = Instant::now() + Duration::from_secs(10);
+		for dropin in &dropins {
+			while dropin.exists() {
+				assert!(
+					Instant::now() < deadline,
+					"runtime drop-in survived drop: {}",
+					dropin.display()
+				);
+				std::thread::sleep(Duration::from_millis(25));
+			}
+		}
 	}
 
 	#[cfg(target_os = "linux")]
@@ -1932,7 +2055,7 @@ print('priority-ok')
 		let own_pid = std::process::id();
 		// Live owner: kept.
 		assert!(stale_call_slice_units([own.as_str()], |pid| pid == own_pid, |_| false).is_empty());
-		// Dead owner, inactive unit: reverted.
+		// Dead owner, inactive unit: its drop-in is removed.
 		assert_eq!(stale_call_slice_units([dead], |_| false, |_| false), vec![dead]);
 		// Dead owner but active unit: kept.
 		assert!(stale_call_slice_units([active], |_| false, |unit| unit == active).is_empty());
@@ -2102,6 +2225,106 @@ print('priority-ok')
 		}
 	}
 
+	/// Fake manager: records every verb and reports success, never touching a
+	/// live manager.
+	#[cfg(target_os = "linux")]
+	fn capturing_manager(
+		log: &std::cell::RefCell<Vec<Vec<String>>>,
+	) -> impl FnMut(&[&str]) -> std::io::Result<std::process::Output> + '_ {
+		move |args| {
+			log.borrow_mut()
+				.push(args.iter().map(|arg| (*arg).to_owned()).collect());
+			Ok(std::process::Output {
+				status: std::os::unix::process::ExitStatusExt::from_raw(0),
+				stdout: Vec::new(),
+				stderr: Vec::new(),
+			})
+		}
+	}
+
+	/// Teardown unlinks `50-TasksMax.conf` after a successful stop, removes the
+	/// emptied directory, and keeps sibling overrides. The only verb is `stop`.
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn teardown_stops_then_unlinks_only_the_tasks_max_file() {
+		let control = tempfile::tempdir().expect("control dir");
+		let slice = "omp-tool-call-4194303-1.slice";
+		let dir = control.path().join(format!("{slice}.d"));
+		std::fs::create_dir_all(&dir).unwrap();
+		std::fs::write(dir.join("50-TasksMax.conf"), "[Slice]\nTasksMax=32\n").unwrap();
+		let log = std::cell::RefCell::new(Vec::new());
+		super::teardown_slice(control.path(), slice, &mut capturing_manager(&log));
+		assert!(!dir.exists(), "per-call drop-in directory must be removed");
+		assert_eq!(*log.borrow(), vec![vec!["stop".to_owned(), slice.to_owned()]]);
+
+		std::fs::create_dir_all(&dir).unwrap();
+		std::fs::write(dir.join("50-TasksMax.conf"), "[Slice]\nTasksMax=32\n").unwrap();
+		std::fs::write(dir.join("90-other.conf"), "[Slice]\nCPUWeight=10\n").unwrap();
+		super::teardown_slice(control.path(), slice, &mut capturing_manager(&log));
+		assert!(!dir.join("50-TasksMax.conf").exists());
+		assert!(dir.join("90-other.conf").exists(), "sibling override must survive");
+	}
+
+	/// The cannot-unlink branch at the real teardown boundary: the unlink is
+	/// forced to fail with EACCES (deterministic, also as root). The drop-in is
+	/// retained, one debug note is requested, and the manager is asked for
+	/// nothing but `stop`: no revert, daemon-reload, or reexec.
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn unlink_failure_keeps_dropin_and_issues_no_reload_verb() {
+		let control = tempfile::tempdir().expect("control dir");
+		let slice = "omp-tool-call-4194303-2.slice";
+		let dir = control.path().join(format!("{slice}.d"));
+		std::fs::create_dir_all(&dir).unwrap();
+		let conf = dir.join("50-TasksMax.conf");
+		std::fs::write(&conf, "[Slice]\nTasksMax=32\n").unwrap();
+		super::UNLINK_FAULT.with(|fault| fault.set(Some(libc::EACCES)));
+		super::NOTES.with(|notes| notes.borrow_mut().clear());
+		let log = std::cell::RefCell::new(Vec::new());
+		super::teardown_slice(control.path(), slice, &mut capturing_manager(&log));
+		// The sweeps' stop reaches the same unlink helper and the same verbs.
+		super::stop_and_unlink(control.path(), &[slice.to_owned()], &mut capturing_manager(&log))
+			.unwrap();
+		super::UNLINK_FAULT.with(|fault| fault.set(None));
+		assert!(conf.exists(), "drop-in that cannot be unlinked must be retained");
+		assert_eq!(
+			*log.borrow(),
+			vec![vec!["stop".to_owned(), slice.to_owned()], vec!["stop".to_owned(), slice.to_owned()]],
+			"only stop may reach the manager"
+		);
+		let notes = super::NOTES.with(|notes| notes.borrow().clone());
+		assert_eq!(notes.len(), 2, "each failed unlink reports; the Once limits stderr: {notes:?}");
+		assert!(notes.iter().all(|note| note.contains("os error 13")), "{notes:?}");
+	}
+
+	/// An absent or hidden control directory is not an absent per-unit drop-in:
+	/// it is reported, while a missing drop-in under a present directory is not.
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn absent_control_dir_is_reported_but_missing_dropin_is_not() {
+		let present = tempfile::tempdir().expect("control dir");
+		let slice = "omp-tool-call-4194303-3.slice";
+		let dir = present.path().join(format!("{slice}.d"));
+		std::fs::create_dir(&dir).expect("empty unit drop-in directory");
+		super::NOTES.with(|notes| notes.borrow_mut().clear());
+		super::remove_runtime_dropin_in(present.path(), slice);
+		assert!(
+			!dir.try_exists().expect("check unit drop-in directory"),
+			"empty unit drop-in directory must be removed"
+		);
+		assert!(super::NOTES.with(|notes| notes.borrow().is_empty()), "unit drop-in already gone");
+
+		let absent = present.path().join("hidden/user.control");
+		super::remove_runtime_dropin_in(&absent, slice);
+		super::sweep_stale_call_dropins_in(&absent, || {
+			panic!("no manager query without a control dir")
+		})
+		.expect("absent control directory is not an error");
+		let notes = super::NOTES.with(|notes| notes.borrow().clone());
+		assert_eq!(notes.len(), 2, "teardown and sweep each report the absent directory: {notes:?}");
+		assert!(notes.iter().all(|note| note.contains("os error 2")), "{notes:?}");
+	}
+
 	#[cfg(target_os = "linux")]
 	#[test]
 	#[ignore = "requires a reachable systemd user manager; run explicitly on a live host"]
@@ -2111,10 +2334,92 @@ print('priority-ok')
 		let dir = std::env::temp_dir().join(format!("omp-dropin-neighbour-{pid}"));
 		let own = dir.join(format!("omp-tool-call-{pid}-1.slice.d"));
 		std::fs::create_dir_all(&own).expect("create neighbour drop-in");
-		super::sweep_stale_call_dropins_in(&dir).expect("sweep temp dir");
+		super::sweep_stale_call_dropins_in(&dir, super::active_slice_units).expect("sweep temp dir");
 		let kept = own.exists();
 		let _ = std::fs::remove_dir_all(&dir);
 		assert!(kept, "sweep removed a live owner's drop-in");
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	#[ignore = "creates three slices in a live systemd user manager; run explicitly"]
+	fn exact_sweep_removes_three_dead_owner_empty_slices_without_reload() {
+		let mut owner = Command::new(super::true_bin())
+			.spawn()
+			.expect("spawn fixture owner");
+		let owner_pid = owner.id();
+		assert!(owner.wait().expect("reap fixture owner").success());
+		assert!(!super::process_alive(owner_pid));
+		let nonce = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.expect("fixture clock")
+			.as_nanos();
+		let slices = [1, 2, 3].map(|slot| format!("omp-tool-call-{owner_pid}-{nonce}{slot}.slice"));
+		eprintln!(
+			"sweep test PID={} dead owner PID={owner_pid} fixtures={slices:?}",
+			std::process::id()
+		);
+
+		let manager = |args: &[&str]| super::run_user_manager(args).expect("fixture manager command");
+		let require_success = |args: &[&str]| {
+			let result = manager(args);
+			assert!(result.status.success(), "{args:?}: {}", String::from_utf8_lossy(&result.stderr));
+		};
+		let assert_absent = |path: &std::path::Path| {
+			let error = std::fs::symlink_metadata(path).expect_err("fixture path should be absent");
+			assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{}: {error}", path.display());
+		};
+		let existing = manager(&["list-units", "--type=slice", "--all", "--no-legend", "--plain"]);
+		assert!(existing.status.success(), "could not list fixture collisions");
+		let existing = String::from_utf8_lossy(&existing.stdout);
+		for slice in &slices {
+			assert!(
+				!existing
+					.lines()
+					.any(|line| line.split_whitespace().next() == Some(slice.as_str())),
+				"{slice}"
+			);
+			assert_absent(&runtime_dropin(slice));
+		}
+		for slice in &slices {
+			require_success(&["set-property", "--runtime", slice, "TasksMax=64"]);
+			require_success(&["start", slice]);
+			assert!(runtime_dropin(slice).join("50-TasksMax.conf").is_file(), "{slice}");
+		}
+		for slice in &slices {
+			// A stop must not propagate to any other unit, even an empty one.
+			let result = manager(&[
+				"show",
+				slice,
+				"--all",
+				"-p",
+				"RequiredBy,BoundBy,ConsistsOf,PropagatesStopTo",
+			]);
+			let dependencies = std::str::from_utf8(&result.stdout).expect("read stop dependencies");
+			assert!(result.status.success(), "{slice}: {result:?}");
+			for key in ["RequiredBy=", "BoundBy=", "ConsistsOf=", "PropagatesStopTo="] {
+				assert!(dependencies.lines().any(|line| line == key), "{slice}: {dependencies}");
+			}
+		}
+
+		// Skip only the 30-minute age threshold. Reject any manager result
+		// outside the three exact fixture names before entering the real
+		// stop/unlink path.
+		let infos = super::tool_slice_infos(&slices, 0).expect("read fixture slices");
+		assert_eq!(infos.len(), slices.len(), "{infos:?}");
+		assert!(
+			infos
+				.iter()
+				.all(|info| slices.contains(&info.name) && info.empty),
+			"{infos:?}"
+		);
+		super::sweep_empty_slice_infos(&infos).expect("sweep fixture slices");
+
+		let active = super::active_slice_units().expect("list active slices after sweep");
+		for slice in &slices {
+			assert!(!active.contains(slice), "slice still active: {slice}");
+			assert_absent(&runtime_dropin(slice).join("50-TasksMax.conf"));
+		}
 	}
 
 	#[cfg(target_os = "linux")]
