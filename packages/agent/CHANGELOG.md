@@ -6,6 +6,9 @@
 - Fixed skipped tool calls under a pending soft requirement claiming the turn had ended: the skip now names the required tool and the pending reminder, and renders dimmed instead of as an error ([#16535](https://github.com/can1357/oh-my-pi/pull/16535) by [@Komzpa](https://github.com/Komzpa))
 
 
+- Fixed DeepSeek DSML markup leaking into tool-call arguments (e.g. a `</｜DSML｜ parameter>` tail on an edit or bash command) being executed and replayed; the leaked tail is now cut before the call runs
+- Fixed DSML markup removed from a DeepSeek turn's text and reasoning still being sent back to the model on OpenRouter's Responses route, which replays the turn's original output items
+
 ## [19.1.1] - 2026-11-23
 
 ### Fixed
