@@ -9,10 +9,13 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import * as theme from "@oh-my-pi/pi-tui/theme";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import * as themeService from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import { postmortem, TempDir } from "@oh-my-pi/pi-utils";
+import { createModeTerminal, type ModeTerminal } from "../helpers/mode-terminal";
 
 import {
+	cfgGitChildRepoDiscovery,
 	cfgStatusLineContextLine,
 	cfgStatusLineLeftSegments,
 	cfgSymbolPreset,
@@ -25,14 +28,15 @@ describe("InteractiveMode live settings", () => {
 	let session: AgentSession;
 	let mode: InteractiveMode;
 	let reportGlyphProtocol: (supported: boolean) => void;
+	let term: ModeTerminal;
 
 	beforeAll(async () => {
-		await theme.initTheme();
+		themeService.initTheme();
 	});
 
 	beforeEach(async () => {
 		resetSettingsForTest();
-		tempDir = TempDir.createSync("@pi-live-ui-settings-");
+		tempDir = TempDir.createSync("pi-live-ui-settings-");
 		const settings = await Settings.init({
 			inMemory: true,
 			cwd: tempDir.path(),
@@ -48,20 +52,36 @@ describe("InteractiveMode live settings", () => {
 			settings,
 			modelRegistry,
 		});
-		mode = new InteractiveMode(session, "test");
-		vi.spyOn(mode.ui.terminal, "onGlyphProtocolReport").mockImplementation(callback => {
-			reportGlyphProtocol = callback;
+		// The terminal's Glyph Protocol reply arrives as a driver capability change.
+		term = createModeTerminal();
+		await term.start();
+		const driver = term.frame.shell.host!.driver;
+		const capabilities = driver.capabilities;
+		let glyphs = false;
+		Object.defineProperty(driver, "capabilities", { configurable: true, get: () => ({ ...capabilities, glyphs }) });
+		const listeners: (() => void)[] = [];
+		vi.spyOn(driver, "onCapabilities").mockImplementation(listener => {
+			const notify = () => listener(driver.capabilities);
+			listeners.push(notify);
+			return () => listeners.splice(listeners.indexOf(notify), 1);
 		});
+		reportGlyphProtocol = supported => {
+			glyphs = supported;
+			for (const notify of listeners) notify();
+		};
+		mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, term.frame);
 		await mode.init({ suppressWelcomeIntro: true });
 	});
 
 	afterEach(async () => {
 		mode?.stop();
+		await mode?.shell.stop();
+		term?.dispose();
 		await session?.dispose();
 		authStorage?.close();
 		tempDir?.removeSync();
 		resetSettingsForTest();
-		await theme.setSymbolPreset("unicode");
+		await themeService.setSymbolPreset("unicode");
 		vi.restoreAllMocks();
 	});
 
@@ -79,12 +99,12 @@ describe("InteractiveMode live settings", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
+			term.frame,
 			undefined,
 			connection,
 		);
 		await mode.init({ suppressWelcomeIntro: true });
-		expect(mode.editor.getText()).toBe("Черновик владельца 🐈");
+		expect(mode.composer.text()).toBe("Черновик владельца 🐈");
 		expect(consumeDraft).toHaveBeenCalledTimes(1);
 		expect(localRead).not.toHaveBeenCalled();
 	});
@@ -112,13 +132,12 @@ describe("InteractiveMode live settings", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
+			term.frame,
 			undefined,
 			connection,
 		);
 		await mode.init({ suppressWelcomeIntro: true });
-		mode.editor.setText("не отправлено 🐈");
-		vi.spyOn(mode.ui.terminal, "drainInput").mockResolvedValue(undefined);
+		mode.composer.setText("не отправлено 🐈");
 		const localBegin = vi.spyOn(session, "beginDispose");
 		const localDispose = vi.spyOn(session, "dispose");
 		const quit = vi.spyOn(postmortem, "quit").mockRejectedValue(new Error("captured owner exit"));
@@ -143,10 +162,20 @@ describe("InteractiveMode live settings", () => {
 		cfgHideThinkingBlock.set(session.settings, true);
 		await Promise.resolve();
 
-		const effective = mode.statusLine.getEffectiveSettingsForTest();
+		const effective = mode.statusLine.settings();
 		expect(effective.leftSegments).toEqual(["time", "model"]);
 		expect(effective.contextLine).toBe("off");
 		expect(mode.hideThinkingBlock).toBe(true);
+	});
+
+	it("invalidates the idle checkout on both child discovery transitions", async () => {
+		const invalidate = vi.spyOn(mode.statusLine, "invalidateVcs");
+		cfgGitChildRepoDiscovery.set(session.settings, false);
+		await Promise.resolve();
+		expect(invalidate).toHaveBeenCalledTimes(1);
+		cfgGitChildRepoDiscovery.set(session.settings, true);
+		await Promise.resolve();
+		expect(invalidate).toHaveBeenCalledTimes(2);
 	});
 
 	it("coalesces restored agent registrations and renders their final state", async () => {
@@ -173,17 +202,17 @@ describe("InteractiveMode live settings", () => {
 		}
 	});
 
-	it("keeps an explicitly configured unicode status bar after Glyph Protocol confirmation", async () => {
-		cfgSymbolPreset.set(session.settings, "unicode");
-		await theme.setSymbolPreset("unicode");
-		reportGlyphProtocol(true);
-		expect(theme.getSymbolPresetOverride()).toBe("unicode");
-		expect(theme.theme.getSymbolPreset()).toBe("unicode");
-	});
-
-	it("upgrades an unconfigured unicode status bar after Glyph Protocol confirmation", async () => {
-		await theme.setSymbolPreset("unicode");
-		reportGlyphProtocol(true);
-		expect(theme.getSymbolPresetOverride()).toBe("nerd");
-	});
+	it.each([
+		[true, "unicode"],
+		[false, "nerd"],
+	] as const)(
+		"honors explicit symbol preference after Glyph Protocol confirmation (%s)",
+		async (explicit, expected) => {
+			if (explicit) cfgSymbolPreset.set(session.settings, "unicode");
+			await themeService.setSymbolPreset("unicode");
+			reportGlyphProtocol(true);
+			expect(themeService.getThemePreferences().symbolPreset).toBe(expected);
+			if (explicit) expect(currentTheme().symbols.preset).toBe("unicode");
+		},
+	);
 });

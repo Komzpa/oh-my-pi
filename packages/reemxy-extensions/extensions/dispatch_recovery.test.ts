@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { measuredRecoveryForecast, recoveryActionObserved, recoveryDemand, RECOVERY_STEP_MS } from "./dispatch_wake";
 const plan = (): Array<{ name: string; tasks: TodoScheduleInputTask[] }> => [
 	{

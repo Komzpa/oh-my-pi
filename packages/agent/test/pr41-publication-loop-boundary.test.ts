@@ -3,11 +3,11 @@ import { type } from "@oh-my-pi/omptype";
 import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
 import { agentLoop } from "@oh-my-pi/pi-agent-core/agent-loop";
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "@oh-my-pi/pi-agent-core/types";
-import type { Message } from "@oh-my-pi/pi-ai";
+import { effectWaitsFor, type Message } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { setAssistantPublicationGate } from "../src/assistant-publication";
-import { createAssistantMessage, createUserMessage } from "./helpers";
+import { createAssistantMessage, createUserMessage, earlierSettledOf, withToolCall } from "./helpers";
 
 function identityConverter(messages: AgentMessage[]): Message[] {
 	return messages.filter(
@@ -100,8 +100,9 @@ describe("PR #41 publication loop boundaries", () => {
 			label: "Todo",
 			description: "Complete row",
 			parameters,
-			concurrency: "exclusive",
-			async execute() {
+			effect: "write",
+			async execute(_id, _args, _signal, _onUpdate, context) {
+				await earlierSettledOf(context)(() => true);
 				order.push("done");
 				return { content: [{ type: "text", text: "complete" }] };
 			},
@@ -111,7 +112,7 @@ describe("PR #41 publication loop boundaries", () => {
 			label: "Bash",
 			description: "Change artifact",
 			parameters,
-			concurrency: "shared",
+			effect: "exec",
 			async execute() {
 				await Bun.sleep(1);
 				order.push("changed");
@@ -132,7 +133,12 @@ describe("PR #41 publication loop boundaries", () => {
 		const run = agentLoop(
 			[createUserMessage("change and complete")],
 			{ systemPrompt: [""], messages: [], tools: [todo, bash] },
-			{ model: mock.model, convertToLlm: identityConverter, beforeToolCall: () => undefined },
+			{
+				model: mock.model,
+				convertToLlm: identityConverter,
+				beforeToolCall: () => undefined,
+				getToolContext: withToolCall,
+			},
 			undefined,
 			mock.stream,
 		);
@@ -160,8 +166,10 @@ describe("PR #41 publication loop boundaries", () => {
 			label: "Bash",
 			description: "Argument-dependent concurrency",
 			parameters: bashSchema,
-			concurrency: args => ((args as { pty: boolean }).pty ? "exclusive" : "shared"),
-			async execute(toolCallId) {
+			approval: args => ((args as { pty: boolean }).pty ? "write" : "exec"),
+			async execute(toolCallId, args, _signal, _onUpdate, context) {
+				const effect = (args as { pty: boolean }).pty ? "write" : "exec";
+				await earlierSettledOf(context)(call => effectWaitsFor(effect, call.effect));
 				if (toolCallId === "bash-1") {
 					firstStarted.resolve();
 					await releaseFirst.promise;
@@ -189,6 +197,7 @@ describe("PR #41 publication loop boundaries", () => {
 			{
 				model: mock.model,
 				convertToLlm: identityConverter,
+				getToolContext: withToolCall,
 				beforeToolCall: async ({ toolCall }) =>
 					toolCall.name === "bash" ? { args: { pty: toolCall.id === "bash-1" } } : undefined,
 			},
@@ -284,7 +293,7 @@ describe("PR #41 publication loop boundaries", () => {
 			label: "Bash",
 			description: "Deferred arguments",
 			parameters: bashSchema,
-			concurrency: args => ((args as { pty: boolean }).pty ? "exclusive" : "shared"),
+			approval: args => ((args as { pty: boolean }).pty ? "write" : "exec"),
 			async execute() {
 				return { content: [{ type: "text", text: "done" }] };
 			},

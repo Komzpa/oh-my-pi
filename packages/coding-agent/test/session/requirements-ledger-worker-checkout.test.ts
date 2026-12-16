@@ -22,7 +22,7 @@ import {
 	USER_TODO_EDIT_CUSTOM_TYPE,
 	getLatestTodoPhasesFromEntries,
 } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoItem, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoItem, TodoPhase } from "../../src/tools/details/todo";
 
 /** Fixture-only: items carry runtime-lane schedule metadata the converged TodoItem omits (#92). */
 type ScheduledTodoPhase = Omit<TodoPhase, "tasks"> & {

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { renderTodoPlanDisplay } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "../../src/tools/details/todo";
+import { renderTodoPlanDisplay } from "../../src/tools/todo-schedule";
 import fixture from "../fixtures/workerlink-land-orbit.json";
 import {
 	applyTodoExecutorObservation,

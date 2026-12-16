@@ -1,4 +1,4 @@
-import type { TodoSchedulePatchPersistedEdit, TodoPhase, TodoItem } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoSchedulePatchPersistedEdit, TodoPhase, TodoItem } from "../tools/details/todo";
 import {
 	retainTodoDependencyReviews,
 	todoAuditOrigin,
@@ -6,7 +6,7 @@ import {
 	todoNeedsOwnerDecision,
 	todoAuditResourcesKey,
 	type TodoSchedule,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "../tools/todo-schedule";
 
 /** A resource edit invalidates an automatic audit, but never a human acceptance. */
 export function reconcileAuditResourceChange(previous: TodoItem, row: TodoItem): void {

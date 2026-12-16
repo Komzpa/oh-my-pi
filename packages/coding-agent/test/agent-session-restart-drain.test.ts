@@ -366,6 +366,7 @@ describe("AgentSession restart drain", () => {
 						keepAlive: true,
 						isolated: false,
 						agentIdleTtlMs: 0,
+						maxIdleAgents: 0,
 						reviveSession: null,
 					});
 				} else {

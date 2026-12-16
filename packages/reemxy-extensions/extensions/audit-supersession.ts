@@ -1,11 +1,11 @@
 import * as path from "node:path";
-import type { TodoItem, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoItem, TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import {
 	todoAuditOrigin,
 	todoAuditTarget,
 	todoSupersededReason,
 	type TodoAuditOrigin,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 const PREFIX = "Audit follow-up: ";
 export function auditLineage(row: TodoItem, rows: readonly TodoItem[]): TodoAuditOrigin | undefined {

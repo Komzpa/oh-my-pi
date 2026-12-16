@@ -15,9 +15,10 @@
  *
  * Kept apart from the thread service so importing it never evaluates the service list.
  */
-import type { SingleResult } from "@oh-my-pi/pi-tui/tools/task";
+import type { SingleResult } from "../task/task-details";
 import { type AgentRef, AgentRegistry } from "../registry/agent-registry";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
+import { customSessionStorage } from "../session/session-storage";
 import {
 	type ExecutorOptions,
 	type FollowUpTurnOptions,
@@ -130,10 +131,16 @@ export async function runSubprocessPlaced(
 	options: ExecutorOptions,
 	runHere: (options: ExecutorOptions) => Promise<SingleResult>,
 ): Promise<SingleResult> {
+	// A custom backend can close over thread-local clients and synchronous hooks.
+	if (customSessionStorage(options.sessionStorage)) return runHere(options);
 	const placed = pool.place();
 	let request: SubagentRunRequest | undefined;
 	try {
-		request = placed.worker ? subagentRunRequest(bridgeIntegrationOptions(options)) : undefined;
+		if (placed.worker) {
+			const bridged = bridgeIntegrationOptions(options);
+			bridged.sessionStorage = undefined;
+			request = subagentRunRequest(bridged);
+		}
 	} catch (error) {
 		placed.release();
 		throw error;
@@ -201,7 +208,8 @@ export async function runFollowUpTurnOnHome(
 
 /**
  * Main thread: cold-revive the agent of `spec` where `pool` places it, like a fresh spawn: in a
- * worker (returning its mirror) or through `reviveHere` on this thread.
+ * worker (returning its mirror) or through `reviveHere` on this thread. Once `wait` aborts (the
+ * caller stopped waiting), the revive no longer counts on its worker, so it keeps nothing alive.
  */
 export async function revivePersistedPlaced<
 	T extends PersistedReviveSpec & {
@@ -212,8 +220,14 @@ export async function revivePersistedPlaced<
 	spec: T,
 	expected: AgentRef,
 	reviveHere: (spec: PersistedReviveSpec, expected: AgentRef) => Promise<AgentSessionHandle>,
+	wait?: AbortSignal,
 ): Promise<AgentSessionHandle> {
+	if (customSessionStorage(spec.sessionStorage)) return reviveHere(spec, expected);
 	const placement = await pool.acquire();
+	if (placement.worker && wait) {
+		if (wait.aborted) placement.release();
+		else wait.addEventListener("abort", placement.release, { once: true });
+	}
 	try {
 		if (!placement.worker) return await reviveHere(spec, expected);
 		// Discovery overrides can carry the owner's live provider just like fresh
@@ -221,6 +235,7 @@ export async function revivePersistedPlaced<
 		const roots = spec.root.effectiveExtensionRoots;
 		const bridged = {
 			...spec,
+			sessionStorage: undefined,
 			root:
 				typeof roots === "function"
 					? { ...spec.root, effectiveExtensionRoots: rpcSync(() => roots.call(spec.root)) }
@@ -230,6 +245,7 @@ export async function revivePersistedPlaced<
 		return await placement.worker.link.call("revivePersisted", bridged, expected);
 	} finally {
 		// A worker-homed revived session's open mirror retains its worker from here on.
+		wait?.removeEventListener("abort", placement.release);
 		placement.release();
 	}
 }

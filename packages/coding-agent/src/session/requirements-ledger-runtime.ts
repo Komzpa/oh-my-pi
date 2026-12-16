@@ -10,8 +10,8 @@ import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import type { Agent, AfterToolCallContext, AfterToolCallResult, BeforeToolCallResult } from "@oh-my-pi/pi-agent-core";
 import { setAssistantPublicationGate } from "@oh-my-pi/pi-agent-core/assistant-publication";
 import type { AssistantMessage, ImageContent } from "@oh-my-pi/pi-ai";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { imageAttachmentSource } from "@oh-my-pi/pi-tui/prompt/image-source";
+import type { TodoPhase } from "../tools/details/todo";
+import { imageAttachmentSource } from "../utils/image-source";
 import { isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
 import {
 	appendRequirementsSnapshot,

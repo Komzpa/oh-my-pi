@@ -21,20 +21,20 @@ import { cfgCompactionExperimentalContextManagement } from "@oh-my-pi/pi-coding-
 
 const NOW = "2026-09-04T00:00:00.000Z";
 
-function noteEntry(id: string, parentId: string | null, text: string): CustomEntry<ContextNotesEntry> {
-	return {
-		type: "custom",
-		customType: CONTEXT_NOTES_ENTRY_TYPE,
-		data: { version: 1, text },
-		id,
-		parentId,
-		timestamp: NOW,
-	};
-}
-
-function resetEntry(id: string, parentId: string | null): ResetBoundaryEntry {
-	return { type: "reset_boundary", id, parentId, timestamp: NOW };
-}
+const noteEntry = (id: string, parentId: string | null, text: string): CustomEntry<ContextNotesEntry> => ({
+	type: "custom",
+	customType: CONTEXT_NOTES_ENTRY_TYPE,
+	data: { version: 1, text },
+	id,
+	parentId,
+	timestamp: NOW,
+});
+const resetEntry = (id: string, parentId: string | null): ResetBoundaryEntry => ({
+	type: "reset_boundary",
+	id,
+	parentId,
+	timestamp: NOW,
+});
 
 function toolSession(
 	settings: Settings,
@@ -52,36 +52,42 @@ function toolSession(
 	};
 }
 
-function codexModel() {
-	return buildModel({
-		id: "gpt-5.5",
-		name: "gpt-5.5",
-		api: "openai-codex-responses",
-		provider: "openai-codex",
-		baseUrl: "https://chatgpt.com/backend-api/codex/responses",
-		reasoning: true,
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 272000,
-		maxTokens: 128000,
-	});
-}
-
 describe("experimental context notes", () => {
-	it("reads saved notes via action read without modifying the journal, even when placeholder text is supplied", async () => {
-		using tempDir = TempDir.createSync("@omp-context-notes-read-");
-		const sessionDir = path.join(tempDir.path(), "sessions");
-		const manager = SessionManager.create(tempDir.path(), sessionDir);
+	function fixture(manager = SessionManager.inMemory()) {
 		const settings = Settings.isolated({ "compaction.experimentalContextManagement": true });
 		const tool = ContextNotesTool.createIf(toolSession(settings, manager));
 		if (!tool) throw new Error("expected context notes tool");
+		return { manager, settings, tool };
+	}
+
+	it("accepts an omitted text on the model wire and reads saved notes without modifying the journal", async () => {
+		using tempDir = TempDir.createSync("omp-context-notes-read-");
+		const sessionDir = path.join(tempDir.path(), "sessions");
+		const { manager, tool } = fixture(SessionManager.create(tempDir.path(), sessionDir));
 		try {
 			await tool.execute("save", { action: "replace", text: "retain this notebook" });
 			const sessionFile = manager.getSessionFile();
 			if (!sessionFile) throw new Error("expected persisted session file");
 			const before = await Bun.file(sessionFile).text();
 			const revision = getContextNotes(manager.getBranch());
-			const model = codexModel();
+			const loaded = await SessionManager.open(sessionFile, sessionDir);
+			try {
+				expect(getContextNotes(loaded.getBranch())).toEqual(revision);
+			} finally {
+				await loaded.close();
+			}
+			const model = buildModel({
+				id: "gpt-5.5",
+				name: "gpt-5.5",
+				api: "openai-codex-responses",
+				provider: "openai-codex",
+				baseUrl: "https://chatgpt.com/backend-api/codex/responses",
+				reasoning: true,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 272000,
+				maxTokens: 128000,
+			});
 			const [wireTool] = convertOpenAICodexResponsesTools([tool], model);
 			if (wireTool?.type !== "function") throw new Error("expected function schema");
 			expect(isJsonSchemaValueValid(wireTool.parameters, {})).toBe(false);
@@ -118,22 +124,18 @@ describe("experimental context notes", () => {
 	});
 
 	it("rejects omitted or unknown actions and empty replacements without changing the notebook", async () => {
-		const sessionManager = SessionManager.inMemory();
-		const settings = Settings.isolated({ "compaction.experimentalContextManagement": true });
-		const tool = ContextNotesTool.createIf(toolSession(settings, sessionManager));
-		if (!tool) throw new Error("expected context notes tool");
-
+		const { manager, tool } = fixture();
 		await tool.execute("initial", { action: "replace", text: "keep me" });
-		const revision = getContextNotes(sessionManager.getBranch());
-		const journalLength = sessionManager.getBranch().length;
+		const revision = getContextNotes(manager.getBranch());
+		const journalLength = manager.getBranch().length;
 		// Legacy shapes: omitted text must not read, empty text must not clear.
 		await expect(tool.execute("legacy-read", {} as never)).rejects.toThrow("unchanged");
 		await expect(tool.execute("legacy-clear", { text: "" } as never)).rejects.toThrow("unchanged");
 		await expect(tool.execute("unknown", { action: "delete" } as never)).rejects.toThrow("unchanged");
 		await expect(tool.execute("empty-replace", { action: "replace", text: "" })).rejects.toThrow("unchanged");
 		await expect(tool.execute("missing-replace", { action: "replace" })).rejects.toThrow("unchanged");
-		expect(getContextNotes(sessionManager.getBranch())).toEqual(revision);
-		expect(sessionManager.getBranch()).toHaveLength(journalLength);
+		expect(getContextNotes(manager.getBranch())).toEqual(revision);
+		expect(manager.getBranch()).toHaveLength(journalLength);
 	});
 
 	it.each([18_824, 18_825, 18_828, 65_537])(
@@ -223,47 +225,36 @@ describe("experimental context notes", () => {
 		const shared = noteEntry("base", null, "shared context");
 		const branchA: SessionEntry[] = [shared, noteEntry("a", "base", "branch A context")];
 		const branchB: SessionEntry[] = [shared, noteEntry("b", "base", "branch B context")];
-		const resetBranch: SessionEntry[] = [
-			shared,
-			resetEntry("reset", "base"),
-			noteEntry("after", "reset", "fresh context"),
-		];
+		const resetBranch: SessionEntry[] = [shared, resetEntry("reset", "base"), noteEntry("after", "reset", "fresh")];
 
 		expect(getContextNotes(branchA)).toEqual({ entryId: "a", text: "branch A context" });
 		expect(getContextNotes(branchB)).toEqual({ entryId: "b", text: "branch B context" });
-		expect(getContextNotes(resetBranch)).toEqual({ entryId: "after", text: "fresh context" });
+		expect(getContextNotes(resetBranch)).toEqual({ entryId: "after", text: "fresh" });
 		expect(getContextNotes([shared, resetEntry("clear", "base")])).toBeUndefined();
 	});
 
 	it("persists a replacement for resume and refuses disabled or parent-bound tool sessions", async () => {
 		using tempDir = TempDir.createSync("@omp-context-notes-");
 		const sessionDir = path.join(tempDir.path(), "sessions");
-		const sessionManager = SessionManager.create(tempDir.path(), sessionDir);
-		const settings = Settings.isolated({ "compaction.experimentalContextManagement": true });
-		const session = toolSession(settings, sessionManager);
-		const tool = ContextNotesTool.createIf(session);
-		if (!tool) throw new Error("expected context notes tool");
+		const { manager, settings, tool } = fixture(SessionManager.create(tempDir.path(), sessionDir));
 
 		await tool.execute("save", { action: "replace", text: "preserve this across resume" });
-		const sessionFile = sessionManager.getSessionFile();
+		const sessionFile = manager.getSessionFile();
 		if (!sessionFile) throw new Error("expected persisted session file");
 		const resumed = await SessionManager.open(sessionFile, sessionDir);
 		try {
 			expect(getContextNotes(resumed.getBranch())).toMatchObject({ text: "preserve this across resume" });
 		} finally {
 			await resumed.close();
-			await sessionManager.close();
+			await manager.close();
 		}
-
-		const disabled = toolSession(
-			Settings.isolated({ "compaction.experimentalContextManagement": false }),
-			SessionManager.inMemory(),
-		);
-		expect(ContextNotesTool.createIf(disabled)).toBeNull();
-		expect(NewContextTool.createIf(disabled)).toBeNull();
 
 		const advisorBound = toolSession(settings, SessionManager.inMemory(), "advisor-session");
 		expect(ContextNotesTool.createIf(advisorBound)).toBeNull();
+		cfgCompactionExperimentalContextManagement.override(settings, false);
+		const disabled = toolSession(settings, SessionManager.inMemory());
+		expect(ContextNotesTool.createIf(disabled)).toBeNull();
+		expect(NewContextTool.createIf(disabled)).toBeNull();
 	});
 	async function runPendingSave(
 		prepare: (sessionManager: SessionManager) => void,
@@ -379,24 +370,37 @@ describe("experimental context notes", () => {
 		expect(getContextNotes(sessionManager.getBranch())).toMatchObject({ text: "save despite late usage" });
 	});
 
-	it("does not append notes when experimental context management is disabled while preparing disk", async () => {
-		const sessionManager = SessionManager.inMemory();
-		const settings = Settings.isolated({ "compaction.experimentalContextManagement": true });
-		const tool = ContextNotesTool.createIf(toolSession(settings, sessionManager));
-		if (!tool) throw new Error("expected context notes tool");
-		const pendingEnsure = Promise.withResolvers<void>();
-		const ensureSpy = vi.spyOn(sessionManager, "ensureOnDisk").mockImplementation(() => pendingEnsure.promise);
-		try {
-			const pendingWrite = tool.execute("disabled-mid-write", { action: "replace", text: "must not persist" });
-			await Promise.resolve();
-			cfgCompactionExperimentalContextManagement.override(settings, false);
-			pendingEnsure.resolve();
-			await expect(pendingWrite).rejects.toThrow("Experimental context management is disabled.");
-			expect(getContextNotes(sessionManager.getBranch())).toBeUndefined();
-		} finally {
-			ensureSpy.mockRestore();
-		}
-	});
+	it.each(["advance", "diverge", "navigate to descendant", "disable"] as const)(
+		"validates a pending note save when the session changes: %s",
+		async change => {
+			const { manager, settings, tool } = fixture();
+			const root = manager.appendCustomEntry("root");
+			const child = manager.appendCustomEntry("child");
+			if (change === "navigate to descendant") manager.branch(root);
+			const disk = Promise.withResolvers<void>();
+			const ensure = vi.spyOn(manager, "ensureOnDisk").mockReturnValue(disk.promise);
+			try {
+				const pending = tool.execute("save", { action: "replace", text: "keep me" });
+				await Promise.resolve();
+				if (change === "diverge") manager.branch(root);
+				if (change === "diverge" || change === "advance") manager.appendCustomEntry("new leaf");
+				if (change === "navigate to descendant") manager.branch(child);
+				if (change === "disable") cfgCompactionExperimentalContextManagement.override(settings, false);
+				disk.resolve();
+				if (change === "advance") {
+					await pending;
+					expect(getContextNotes(manager.getBranch())?.text).toBe("keep me");
+				} else {
+					await expect(pending).rejects.toThrow(
+						change === "disable" ? "Experimental context management is disabled." : "session branch changed",
+					);
+					expect(getContextNotes(manager.getBranch())).toBeUndefined();
+				}
+			} finally {
+				ensure.mockRestore();
+			}
+		},
+	);
 });
 
 it("uses indexed notebook and ancestry reads while unrelated entries advance the leaf", async () => {

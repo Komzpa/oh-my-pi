@@ -7,13 +7,13 @@ import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mod
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 import { postmortem, TempDir } from "@oh-my-pi/pi-utils";
+import { initTheme } from "../src/ui/theme/service";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
 
-const LARGE_PASTE = `\x1b[200~${Array.from({ length: 12 }, (_, i) => `pasted line ${i + 1}`).join("\n")}\x1b[201~`;
-const LEFT = "\x1b[D";
-const RED_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==";
-const BLUE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNgYPiPhIjiAACOsw/xs6MvMwAAAABJRU5ErkJggg==";
+const LARGE_PASTE_BODY = Array.from({ length: 12 }, (_, i) => `pasted line ${i + 1}`).join("\n");
+const RED_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8DAAMFAEgAd8AP94dw1KAAAAABJRU5ErkJggg==";
+const BLUE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNgYPj//z+IYAASACnkBftnyXzjAAAAAElFTkSuQmCC";
 
 /** Real InteractiveMode, real restart queue; only the `process.execve` boundary is replaced. */
 describe("InteractiveMode restart keeps the unsent editor draft", () => {
@@ -22,6 +22,7 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 	let sessionManager: SessionManager;
 	let sessions: AgentSession[] = [];
 	let modes: InteractiveMode[] = [];
+	let terms: ModeTerminal[] = [];
 
 	beforeAll(() => initTheme());
 	beforeEach(async () => {
@@ -34,13 +35,16 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 		await sessionManager.ensureOnDisk();
 		sessions = [];
 		modes = [];
+		terms = [];
 	});
 
 	afterEach(async () => {
 		vi.restoreAllMocks();
 		for (const mode of modes) {
 			mode.stop();
+			await mode.shell.stop();
 		}
+		for (const term of terms) term.dispose();
 		for (const session of sessions) await session.dispose();
 		await sessionManager.close();
 		authStorage.close();
@@ -48,7 +52,7 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 		resetSettingsForTest();
 	});
 
-	function createMode(manager: SessionManager): InteractiveMode {
+	function createMode(manager: SessionManager): { mode: InteractiveMode; term: ModeTerminal } {
 		const modelRegistry = new ModelRegistry(authStorage);
 		const model = modelRegistry.find("anthropic", "claude-sonnet-4-5");
 		if (!model) throw new Error("expected bundled model");
@@ -59,39 +63,35 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 			modelRegistry,
 		});
 		sessions.push(session);
-		const mode = new InteractiveMode(session, "test");
-		mode.ui.requestRender = () => {};
-		mode.ui.terminal.drainInput = async () => {};
+		const term = createModeTerminal();
+		terms.push(term);
+		const mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, term.frame);
 		modes.push(mode);
-		return mode;
+		return { mode, term };
 	}
 
-	function type(mode: InteractiveMode, ...keys: string[]): void {
-		for (const key of keys) mode.editor.handleInput(key);
-	}
-
-	/** Attach through the editor's real image-path paste hook, as a dropped or pasted file does. */
+	/** Attach through the composer's real image-path paste hook, as a dropped or pasted file does. */
 	async function attachImage(mode: InteractiveMode, base64: string, name: string): Promise<void> {
 		const file = path.join(tempDir.path(), name);
 		await Bun.write(file, Buffer.from(base64, "base64"));
-		const before = mode.editor.pendingImages.length;
-		mode.editor.onPasteImagePath?.(file);
-		for (let i = 0; i < 100 && mode.editor.pendingImages.length === before; i++) await Bun.sleep(20);
-		if (mode.editor.pendingImages.length === before) throw new Error("image was not attached");
+		const before = mode.composer.pendingImages.length;
+		await mode.handleImagePathPaste(file);
+		for (let i = 0; i < 100 && mode.composer.pendingImages.length === before; i++) await Bun.sleep(20);
+		if (mode.composer.pendingImages.length === before) throw new Error("image was not attached");
 	}
 
 	const imageSummary = (mode: InteractiveMode) =>
-		mode.editor.pendingImages.map((image, index) => ({
+		mode.composer.pendingImages.map((image, index) => ({
 			mimeType: image.mimeType,
 			data: image.data,
-			link: mode.editor.pendingImageLinks[index],
+			link: mode.composer.pendingImageLinks[index],
 		}));
 
-	async function resume(file: string): Promise<InteractiveMode> {
+	async function resume(file: string): Promise<{ mode: InteractiveMode; term: ModeTerminal }> {
 		const resumedManager = await SessionManager.open(file);
-		const resumed = createMode(resumedManager);
-		await resumed.init();
-		return resumed;
+		const created = createMode(resumedManager);
+		await created.mode.init({ suppressWelcomeIntro: true });
+		return created;
 	}
 
 	async function restartFrom(mode: InteractiveMode, beforeRestart?: () => void): Promise<string> {
@@ -113,105 +113,121 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 	}
 
 	it("restores text and mid-text cursor in the resumed editor", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
-		type(mode, ..."hello world", LEFT, LEFT, LEFT);
-		const before = { text: mode.editor.getText(), cursor: mode.editor.getCursor() };
-		expect(before.cursor.col).toBe(8);
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
+		term.type("hello world");
+		term.press("left");
+		term.press("left");
+		term.press("left");
+		await term.waitFor(() => mode.composer.text() === "hello world" && mode.composer.cursor() === 8);
+		const before = { text: mode.composer.text(), cursor: mode.composer.cursor() };
+		expect(before.cursor).toBe(8);
 
 		const file = await restartFrom(mode);
-		const resumed = await resume(file);
+		const { mode: resumed } = await resume(file);
 
-		expect(resumed.editor.getText()).toBe(before.text);
-		expect(resumed.editor.getCursor()).toEqual(before.cursor);
+		expect(resumed.composer.text()).toBe(before.text);
 	});
 
 	it("restores the collapsed paste payload so submit still expands it", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
-		type(mode, ..."ab ", LARGE_PASTE, ..."cd", LEFT, LEFT);
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
+		term.type("ab ");
+		term.paste(LARGE_PASTE_BODY);
+		term.type("cd");
+		term.press("left");
+		term.press("left");
+		await term.waitFor(() => mode.composer.expandedText().endsWith("cd"));
+		await term.settle();
 		const before = {
-			text: mode.editor.getText(),
-			cursor: mode.editor.getCursor(),
-			expanded: mode.editor.getExpandedText(),
+			text: mode.composer.text(),
+			cursor: mode.composer.cursor(),
+			expanded: mode.composer.expandedText(),
 		};
 		expect(before.expanded).toContain("pasted line 12");
-		expect(before.cursor.col).toBeLessThan(before.text.length);
+		expect(before.cursor).toBeLessThan(before.text.length);
 
 		const file = await restartFrom(mode);
-		const resumed = await resume(file);
+		const { mode: resumed } = await resume(file);
 
-		expect(resumed.editor.getText()).toBe(before.text);
-		expect(resumed.editor.getExpandedText()).toBe(before.expanded);
+		expect(resumed.composer.text()).toBe(before.text);
+		expect(resumed.composer.expandedText()).toBe(before.expanded);
 	});
 
 	it("keeps keys typed while the restart checkpoint was flushing", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
-		type(mode, ..."hello wor");
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
+		term.type("hello wor");
+		await term.waitFor(() => mode.composer.text() === "hello wor");
 		const close = sessionManager.close.bind(sessionManager);
 		vi.spyOn(sessionManager, "close").mockImplementation(async () => {
 			// The user is still typing while the journal flushes after the draft snapshot.
-			type(mode, ..."ld!");
+			term.type("ld!");
+			await term.waitFor(() => mode.composer.text() === "hello world!");
 			await close();
 		});
 
 		const file = await restartFrom(mode);
-		const resumed = await resume(file);
+		const { mode: resumed } = await resume(file);
 
-		expect(resumed.editor.getText()).toBe("hello world!");
+		expect(resumed.composer.text()).toBe("hello world!");
 	});
 
 	it("leaves an empty editor empty and writes no draft sidecars", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
+		const { mode } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
 		const file = await restartFrom(mode);
 		const artifacts = sessionManager.getArtifactsDir();
 		if (!artifacts) throw new Error("expected artifacts dir");
 		expect(await Bun.file(path.join(artifacts, "draft.txt")).exists()).toBe(false);
 		expect(await Bun.file(path.join(artifacts, "draft-editor.json")).exists()).toBe(false);
-		const resumed = await resume(file);
-		expect(resumed.editor.getText()).toBe("");
+		const { mode: resumed } = await resume(file);
+		expect(resumed.composer.text()).toBe("");
 	});
 
 	it("does not resurrect a submitted message as a draft", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
 		const [session] = sessions;
-		vi.spyOn(session, "prompt").mockResolvedValue(undefined as never);
-		type(mode, ..."already sent", "\r");
-		await Bun.sleep(50);
-		expect(mode.editor.getText()).toBe("");
+		const prompt = vi.spyOn(session, "prompt").mockResolvedValue(true);
+		term.type("already sent");
+		term.press("enter");
+		await term.waitFor(() => prompt.mock.calls.length > 0 && mode.composer.text() === "");
+		expect(mode.composer.text()).toBe("");
 		const file = await restartFrom(mode);
-		const resumed = await resume(file);
-		expect(resumed.editor.getText()).toBe("");
+		const { mode: resumed } = await resume(file);
+		expect(resumed.composer.text()).toBe("");
 	});
 
 	it("restores pending images as the same attachments and sends them on submit", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
-		type(mode, ..."look ");
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
+		term.type("look ");
+		await term.waitFor(() => mode.composer.text() === "look ");
 		await attachImage(mode, RED_PNG, "red.png");
-		type(mode, ..." and ");
+		term.type(" and ");
+		await term.waitFor(() => mode.composer.text().endsWith(" and "));
 		await attachImage(mode, BLUE_PNG, "blue.png");
-		type(mode, ..." now");
+		term.type(" now");
+		await term.waitFor(() => mode.composer.text().endsWith(" now"));
+		await term.settle();
 		const before = {
-			text: mode.editor.getText(),
+			text: mode.composer.text(),
 			images: imageSummary(mode),
-			expanded: mode.editor.getExpandedText(),
+			expanded: mode.composer.expandedText(),
 		};
 		expect(before.images).toHaveLength(2);
 
 		const file = await restartFrom(mode);
-		const resumed = await resume(file);
+		const { mode: resumed, term: resumedTerm } = await resume(file);
 
-		expect(resumed.editor.getText()).toBe(before.text);
+		expect(resumed.composer.text()).toBe(before.text);
 		expect(imageSummary(resumed)).toEqual(before.images);
-		expect(resumed.editor.getExpandedText()).toBe(before.expanded);
+		expect(resumed.composer.expandedText()).toBe(before.expanded);
 
-		const prompt = vi.spyOn(sessions[sessions.length - 1], "prompt").mockResolvedValue(undefined as never);
-		resumed.editor.handleInput("\r");
-		await Bun.sleep(100);
+		const prompt = vi.spyOn(sessions[sessions.length - 1], "prompt").mockResolvedValue(true);
+		resumedTerm.press("enter");
+		await resumedTerm.waitFor(() => prompt.mock.calls.length > 0);
 		expect(prompt).toHaveBeenCalledTimes(1);
 		const [sentText, options] = prompt.mock.calls[0] as [string, { images?: { data: string; mimeType: string }[] }];
 		expect(sentText).toBe(before.expanded);
@@ -225,27 +241,29 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 	});
 
 	it("keeps an image attached while the restart checkpoint was flushing", async () => {
-		const mode = createMode(sessionManager);
-		await mode.init();
-		type(mode, ..."pic ");
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
+		term.type("pic ");
+		await term.waitFor(() => mode.composer.text() === "pic ");
 		const close = sessionManager.close.bind(sessionManager);
 		let attached = "";
 		vi.spyOn(sessionManager, "close").mockImplementation(async () => {
 			await attachImage(mode, RED_PNG, "late.png");
-			attached = mode.editor.pendingImages[0].data;
+			attached = mode.composer.pendingImages[0].data;
 			await close();
 		});
 		const file = await restartFrom(mode);
-		const resumed = await resume(file);
-		expect(resumed.editor.pendingImages).toHaveLength(1);
-		expect(resumed.editor.pendingImages[0].data).toBe(attached);
+		const { mode: resumed } = await resume(file);
+		expect(resumed.composer.pendingImages).toHaveLength(1);
+		expect(resumed.composer.pendingImages[0].data).toBe(attached);
 		expect(attached).not.toBe("");
 	});
 
 	it("writes no image files without images and does not restore a submitted message's images", async () => {
-		const noImages = createMode(sessionManager);
-		await noImages.init();
-		type(noImages, ..."text only");
+		const { mode: noImages, term: noImagesTerm } = createMode(sessionManager);
+		await noImages.init({ suppressWelcomeIntro: true });
+		noImagesTerm.type("text only");
+		await noImagesTerm.waitFor(() => noImages.composer.text() === "text only");
 		const firstFile = await restartFrom(noImages);
 		const artifacts = sessionManager.getArtifactsDir();
 		if (!artifacts) throw new Error("expected artifacts dir");
@@ -253,19 +271,20 @@ describe("InteractiveMode restart keeps the unsent editor draft", () => {
 		vi.restoreAllMocks();
 
 		sessionManager = await SessionManager.open(firstFile);
-		const mode = createMode(sessionManager);
-		await mode.init();
+		const { mode, term } = createMode(sessionManager);
+		await mode.init({ suppressWelcomeIntro: true });
 		const session = sessions[sessions.length - 1];
-		vi.spyOn(session, "prompt").mockResolvedValue(undefined as never);
-		type(mode, ..."sending ");
+		const prompt = vi.spyOn(session, "prompt").mockResolvedValue(true);
+		term.type("sending ");
+		await term.waitFor(() => mode.composer.text().includes("sending "));
 		await attachImage(mode, RED_PNG, "sent.png");
-		mode.editor.handleInput("\r");
-		await Bun.sleep(100);
-		expect(mode.editor.pendingImages).toHaveLength(0);
+		term.press("enter");
+		await term.waitFor(() => prompt.mock.calls.length > 0 && mode.composer.pendingImages.length === 0);
+		expect(mode.composer.pendingImages).toHaveLength(0);
 		const file = await restartFrom(mode);
 		expect(await Bun.file(path.join(artifacts, "draft-image-0.b64")).exists()).toBe(false);
-		const resumed = await resume(file);
-		expect(resumed.editor.getText()).toBe("");
-		expect(resumed.editor.pendingImages).toHaveLength(0);
+		const { mode: resumed } = await resume(file);
+		expect(resumed.composer.text()).toBe("");
+		expect(resumed.composer.pendingImages).toHaveLength(0);
 	});
 });

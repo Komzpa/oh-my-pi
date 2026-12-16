@@ -4,7 +4,7 @@ import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-ent
 import type { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { applyOpsToPhases, TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 
 // Minimized from session 01a0f9b1: full custom checkpoint at line 17035,
 // append at 17881, and archive/done at 17935. The session owns hydration;

@@ -1,7 +1,7 @@
 import { prompt } from "@oh-my-pi/pi-utils";
 import recoveryInstructions from "./dispatch-recovery.md" with { type: "text" };
 import actionTemplate from "./dispatch-action.md" with { type: "text" };
-import { todoRowAfterWorker, type TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoRowAfterWorker, type TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 import { actionableChurnRows, unfinishedDependencyChains } from "./lead_time_notes";
 

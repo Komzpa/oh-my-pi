@@ -3,7 +3,7 @@ import { Settings } from "../../src/config/settings";
 import { AsyncJobManager } from "../../src/async/job-manager";
 import * as daemonClient from "../../src/daemon/client";
 import type { DaemonClient, DaemonOp } from "../../src/daemon/protocol";
-import type { UnitSnapshot } from "@oh-my-pi/pi-tui/tools/daemon";
+import type { UnitSnapshot } from "../../src/daemon/daemon-types";
 import { BashTool } from "../../src/tools/bash";
 import type { ToolSession } from "../../src/tools";
 
@@ -17,9 +17,6 @@ function toolSession(cwd: string, manager?: AsyncJobManager): ToolSession {
 		asyncJobManager: manager,
 		settings: Settings.isolated({
 			"launch.enabled": true,
-			"async.enabled": false,
-			"bash.autoBackground.enabled": false,
-			"bash.autoBackground.thresholdMs": 60_000,
 			"bashInterceptor.enabled": false,
 			"worktree.clone": false,
 			shellPath: "/bin/sh",
@@ -113,9 +110,6 @@ describe("bash env parameter", () => {
 			asyncJobManager: autoBgManager,
 			settings: Settings.isolated({
 				"launch.enabled": false,
-				"async.enabled": false,
-				"bash.autoBackground.enabled": true,
-				"bash.autoBackground.thresholdMs": 60_000,
 				"bashInterceptor.enabled": false,
 				"worktree.clone": false,
 				"bash.direnv": "off",
@@ -144,8 +138,6 @@ describe("bash env parameter", () => {
 			asyncJobManager: asyncManager,
 			settings: Settings.isolated({
 				"launch.enabled": false,
-				"async.enabled": true,
-				"bash.autoBackground.enabled": false,
 				"bashInterceptor.enabled": false,
 				"worktree.clone": false,
 				"bash.direnv": "off",
@@ -157,8 +149,7 @@ describe("bash env parameter", () => {
 			const started = await asyncBash.execute("async-env", {
 				command: "echo $OMP_TEST_ASYNC_BG",
 				env: { OMP_TEST_ASYNC_BG: "async-ok" },
-				async: true,
-				timeout: 30,
+				timeout: 1,
 				pty: false,
 			});
 			const jobId = (started.details as { async?: { jobId?: string } } | undefined)?.async?.jobId;

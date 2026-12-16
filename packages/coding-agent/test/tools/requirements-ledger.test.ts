@@ -36,7 +36,7 @@ import {
 	type RequirementLedgerItem,
 } from "@oh-my-pi/pi-coding-agent/tools/requirements-ledger";
 import { formatRequirementIdentity } from "@oh-my-pi/pi-coding-agent/utils/requirement-artifact";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 // Runtime todo rows may carry scheduling metadata even though the shared TUI
 // type intentionally describes only the native task fields.

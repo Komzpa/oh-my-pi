@@ -104,13 +104,15 @@ it("repeated context subtype selection reads one payload across 300k unrelated n
 	for (let i = 0; i < 300_000; i++) manager.appendCustomMessageEntry("unrelated-notice", "old", false);
 	let decoded = 0;
 	const original = SessionEntryIndex.prototype.get;
-	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(
-		function (this: SessionEntryIndex, entryId, retainIdentity) {
-			read.mockClear();
-			decoded++;
-			return original.call(this, entryId, retainIdentity);
-		},
-	);
+	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(function (
+		this: SessionEntryIndex,
+		entryId,
+		retainIdentity,
+	) {
+		read.mockClear();
+		decoded++;
+		return original.call(this, entryId, retainIdentity);
+	});
 	try {
 		for (let turn = 0; turn < 10; turn++) {
 			expect(
@@ -135,13 +137,15 @@ it("tail receipt queries visit 500 metadata rows and decode only matching payloa
 	const receipt = manager.appendCustomMessageEntry("async-result", "current receipt", false);
 	let decoded = 0;
 	const original = SessionEntryIndex.prototype.get;
-	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(
-		function (this: SessionEntryIndex, id, retainIdentity) {
-			read.mockClear();
-			decoded++;
-			return original.call(this, id, retainIdentity);
-		},
-	);
+	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(function (
+		this: SessionEntryIndex,
+		id,
+		retainIdentity,
+	) {
+		read.mockClear();
+		decoded++;
+		return original.call(this, id, retainIdentity);
+	});
 	try {
 		for (let turn = 0; turn < 10; turn++) {
 			let visited = 0;

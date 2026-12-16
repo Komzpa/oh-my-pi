@@ -1,7 +1,7 @@
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectBranchEntries, selectLatestBranchEntry } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
-import type { TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { isRecord, prompt } from "@oh-my-pi/pi-utils";
 import brief from "./requirement-quotes.md" with { type: "text" };
 

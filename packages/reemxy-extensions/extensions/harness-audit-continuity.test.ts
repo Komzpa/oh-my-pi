@@ -1,14 +1,14 @@
 import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { expect, test } from "bun:test";
 import {
 	TODO_ROW_AUDITOR,
 	todoAuditResourcesKey,
 	todoRowAfterWorker,
 	todoRowDeliveryKey,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { planRowAudits, rowAuditTask, type RowAuditRow } from "./row_audit";
 
 const root = "/fixture/repo";

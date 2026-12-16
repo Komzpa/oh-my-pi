@@ -1,5 +1,5 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import { SessionManager } from "../../src/session/session-manager";
 import type { SessionEntry } from "../../src/session/session-entries";
 import type { RequirementEntryMetadata } from "../../src/session/requirements-branch-selection";

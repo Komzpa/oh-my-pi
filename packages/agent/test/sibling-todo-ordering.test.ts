@@ -36,7 +36,7 @@ function buildFixture(dir: string): Fixture {
 		label: "Todo",
 		description: "Classify requirement candidates",
 		parameters: todoSchema,
-		concurrency: "exclusive",
+		effect: "write",
 		async execute(_id, params) {
 			if (params.op === "classify" && params.id === "R43" && params.rows.length > 0) {
 				fixture.candidate = "linked";
@@ -54,7 +54,7 @@ function buildFixture(dir: string): Fixture {
 		label: "Bash",
 		description: "Execute a shell command",
 		parameters: bashSchema,
-		concurrency: "shared",
+		effect: "exec",
 		async execute(_id, params) {
 			fixture.bashExecuted = true;
 			fs.writeFileSync(markerPath, `effect:${params.command}`);
@@ -187,27 +187,12 @@ describe("sibling todo ordering barrier", () => {
 				const auditInput = JSON.stringify({ requirements: [{ id: "R43", status: "linked", rows: ["row-a"] }] });
 				const received: Array<{ task: string; auditInput: string; state: string }> = [];
 				const gateStates: string[] = [];
-				let speculativeExecutions = 0;
 				const task: AgentTool<typeof taskSchema> = {
 					name: "task",
 					label: "Task",
 					description: "Run QA against a frozen requirement snapshot",
 					parameters: taskSchema,
-					concurrency: "shared",
-					speculation: {
-						finalized: {
-							assess: () => ({ eligible: true, effect: { kind: "pure" } }),
-							async execute({ args }) {
-								speculativeExecutions++;
-								received.push({
-									task: String(args.task),
-									auditInput: String(args.auditInput),
-									state: fixture.candidate,
-								});
-								return { kind: "result", result: { content: [] }, isError: false };
-							},
-						},
-					},
+					effect: "exec",
 					async execute(_id, args) {
 						received.push({ ...args, state: fixture.candidate });
 						return { content: [] };
@@ -239,10 +224,6 @@ describe("sibling todo ordering barrier", () => {
 							if (fixture.candidate !== "linked") return { block: true, reason: "R43 awaits classification" };
 							return { args: { ...args, auditInput } };
 						},
-						speculativeToolExecution: {
-							enabled: true,
-							host: { authorize: () => ({ allowed: true, deferBeforeToolCall: true }) },
-						},
 					},
 					undefined,
 					mock.stream,
@@ -251,7 +232,6 @@ describe("sibling todo ordering barrier", () => {
 				// snapshot, not a candidate prepared before the todo mutation.
 				expect(received).toEqual([{ task: originalTask, auditInput, state: "linked" }]);
 				expect(gateStates).toEqual(["linked"]);
-				expect(speculativeExecutions).toBe(0);
 				expect(
 					messages.filter((m): m is ToolResultMessage => m.role === "toolResult").map(m => m.toolCallId),
 				).toEqual(calls.map(c => c.id));
@@ -262,38 +242,18 @@ describe("sibling todo ordering barrier", () => {
 	}
 
 	for (const mutation of ["failed classify", "no mutation"] as const) {
-		it(`does not launch host-deferred bash while its candidate gate blocks (${mutation})`, async () => {
+		it(`does not run bash while its candidate gate blocks (${mutation})`, async () => {
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sibling-todo-spec-block-"));
 			try {
 				const fixture = buildFixture(dir);
 				const marker = path.join(dir, "speculative-effect.txt");
-				let speculativeExecutions = 0;
-				fixture.bash.speculation = {
-					finalized: {
-						assess: () => ({ eligible: true, effect: { kind: "pure" } }),
-						async execute() {
-							speculativeExecutions++;
-							// Observable launch sentinel, not an actual shell process.
-							fs.writeFileSync(marker, "launched");
-							return { kind: "result", result: { content: [] }, isError: false };
-						},
-					},
-				};
-				// Candidate first ensures speculation is admitted before the unsafe
-				// todo tool can establish the ordinary direct-speculation barrier.
 				const calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [
 					{ id: "blocked-bash", name: "bash", arguments: { command: "probe", marker } },
 				];
 				if (mutation === "failed classify") {
 					calls.push({ id: "failed-todo", name: "todo", arguments: { op: "classify", id: "R43", rows: [] } });
 				}
-				const results = await runBatch(fixture, calls, {
-					speculativeToolExecution: {
-						enabled: true,
-						host: { authorize: () => ({ allowed: true, deferBeforeToolCall: true }) },
-					},
-				});
-				expect(speculativeExecutions).toBe(0);
+				const results = await runBatch(fixture, calls);
 				expect(fs.existsSync(marker)).toBe(false);
 				expect(fixture.bashExecuted).toBe(false);
 				expect(results.find(r => r.toolCallId === "blocked-bash")?.isError).toBe(true);

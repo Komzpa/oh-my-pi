@@ -8,7 +8,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { sessionContextEntryMetadata, type SessionContextEntryMetadata } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { calibrationHints, percentile, readDurationHistory, stripThinkingSuffix } from "./todo_calibration";
 import todoDispatch from "./todo_dispatch";
 

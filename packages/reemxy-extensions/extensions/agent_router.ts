@@ -1,5 +1,5 @@
 // @ts-nocheck -- copied Reemxy extension runtime is covered by package behavior tests.
-import { todoInfraBreaker } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoInfraBreaker } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { randomInt } from "node:crypto";
 import { availableParallelism, homedir } from "node:os";
@@ -13,8 +13,9 @@ import { prompt } from "@oh-my-pi/pi-utils";
 import { workerYieldRefusal, type WorkerContinuationState } from "./worker_continue";
 import resourceClaimInstructions from "./resource-claim-refusal.md" with { type: "text" };
 import gateNotices from "./gate-notices.md" with { type: "text" };
-import { shortenPath, truncateMiddleToWidth } from "@oh-my-pi/pi-tui/render/render-utils";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { shortenPath } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
+import { truncateMiddle as truncateMiddleToWidth } from "@oh-my-pi/pi-tui/text/width";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import {
 	workerToolPreflight,
 	holdsWriteCustody,

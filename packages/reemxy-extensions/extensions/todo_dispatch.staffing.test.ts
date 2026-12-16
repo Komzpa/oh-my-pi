@@ -1,6 +1,6 @@
 // @ts-nocheck -- registered runtime hooks with a disposable plan.
 import { expect, test } from "bun:test";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch from "./todo_dispatch";
 async function harness(rows) {

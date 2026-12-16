@@ -1,13 +1,13 @@
 import { checkRowAudits } from "./row_audit";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { TodoSchedule } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoSchedule } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { $ } from "bun";
-import type { TodoItem, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { todoRowAfterWorker, forecastTodoPlan, getTodoPlanningIssues } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoItem, TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import { todoRowAfterWorker, forecastTodoPlan, getTodoPlanningIssues } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "../../coding-agent/src/tools/todo";
 import { patchTodoSchedule } from "../../coding-agent/src/session/todo-schedule-patch";
 import { auditLineage, checkableAuditFinding, reconcileSupersededAudit } from "./audit-supersession";

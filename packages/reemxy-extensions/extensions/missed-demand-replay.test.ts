@@ -1,6 +1,6 @@
 // @ts-nocheck -- replay registered extension hooks with frozen session state.
 import { afterEach, expect, spyOn, test } from "bun:test";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { readGoalDeadline } from "@oh-my-pi/pi-coding-agent/goals/deadlines";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch, { decideTodoDispatch } from "./todo_dispatch";

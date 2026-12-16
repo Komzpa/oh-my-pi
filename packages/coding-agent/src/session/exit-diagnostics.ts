@@ -7,6 +7,13 @@ import type { SessionManager } from "./session-manager";
 
 export const TOOL_EXECUTION_START_CUSTOM_TYPE = "tool_execution_start";
 export const SESSION_EXIT_CUSTOM_TYPE = "session_exit";
+/** Persisted boundary between activations of a top-level session. */
+export const SESSION_ACTIVATION_CUSTOM_TYPE = "session_activation";
+
+/** Record a persisted root session becoming active before it starts new work. */
+export function recordSessionActivation(manager: SessionManager): void {
+	if (manager.getSessionFile()) manager.appendCustomEntry(SESSION_ACTIVATION_CUSTOM_TYPE);
+}
 
 /**
  * Compact projection of tool-call arguments persisted with the start marker.
@@ -103,6 +110,55 @@ function readSessionExit(entry: SessionEntry): SessionExitData | undefined {
 	};
 }
 
+/**
+ * Subagents `omp --restore` goes on with as background jobs, keyed by the id of the
+ * parent's `task` call that spawned them. A restored turn whose cut-off batch holds
+ * such a call must not replay it: the replay would spawn them a second time.
+ */
+export type ContinuingSubagents = Readonly<Record<string, readonly string[]>>;
+
+/**
+ * The `continuing` subagents spawned by a call of the branch's last tool batch since
+ * its last user prompt: the batch a restored turn would otherwise replay.
+ */
+export function continuingFromLastBatch(entries: readonly SessionEntry[], continuing: ContinuingSubagents): string[] {
+	return lastToolBatch(entries)?.callIds.flatMap(id => continuing[id] ?? []) ?? [];
+}
+
+/**
+ * Whether a call of the branch's last tool batch since its last user prompt started
+ * running (a `tool_execution_start` marker follows the batch). Its effects may have
+ * landed even when its result did not, so a restored turn must not replay the batch.
+ */
+export function lastBatchStarted(entries: readonly SessionEntry[]): boolean {
+	const batch = lastToolBatch(entries);
+	if (!batch) return false;
+	const callIds = new Set(batch.callIds);
+	for (let index = batch.index + 1; index < entries.length; index++) {
+		const marker = readToolExecutionStart(entries[index]!);
+		if (marker && callIds.has(marker.toolCallId)) return true;
+	}
+	return false;
+}
+
+/** The branch's last tool batch since its last user prompt: its assistant entry's index and call ids. */
+function lastToolBatch(entries: readonly SessionEntry[]): { index: number; callIds: string[] } | undefined {
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index]!;
+		if (entry.type === "reset_boundary") break;
+		if (entry.type !== "message") continue;
+		const message = entry.message;
+		if (message.role === "user") return undefined;
+		if (message.role !== "assistant" || !message.content.some(isToolCallContent)) continue;
+		const callIds: string[] = [];
+		for (const part of message.content) {
+			if (part.type === "toolCall") callIds.push(part.id);
+		}
+		return { index, callIds };
+	}
+	return undefined;
+}
+
 /** Why an interrupted-turn abort record ends a turn its process never finished. */
 export const INTERRUPTED_TURN_ERROR = "Previous OMP process exited before completing the turn.";
 
@@ -131,13 +187,15 @@ interface UnfinishedTurn {
  * was retrying (after Esc and `/retry`) still counts as unfinished, and so does a custom
  * message prompt (an extension's `triggerTurn`, which is a `custom_message` entry, not a
  * `message`) before or after the snapshot. A custom message after an answer with no
- * snapshot is not the tail, as before.
+ * snapshot is not the tail, as before. A `/clear` boundary ends the scan like such a
+ * finished answer: earlier entries never form the tail.
  */
 function findTailIndex(entries: readonly SessionEntry[]): number {
 	let snapshotIndex = -1;
 	let customPrompt = false;
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index]!;
+		if (entry.type === "reset_boundary") return customPrompt ? snapshotIndex : -1;
 		if (entry.type === "custom_message") {
 			if (entry.customType !== EVAL_STATE_CONTEXT_TYPE && !entry.excludeFromContext) customPrompt = true;
 			continue;
@@ -168,6 +226,7 @@ function findUnfinishedTurn(
 	let exit: SessionExitData | undefined;
 	const list: readonly SessionEntry[] = Array.isArray(entries) ? entries : [...entries];
 	for (let index = list.length - 1; index >= 0; index--) {
+		if (list[index]!.type === "reset_boundary") break;
 		const candidate = readSessionExit(list[index]!);
 		if (!candidate) continue;
 		exitIndex = index;
@@ -181,6 +240,7 @@ function findUnfinishedTurn(
 	let previousAssistant: AssistantMessage | undefined;
 	for (let index = tailIndex; index >= 0; index--) {
 		const entry = list[index]!;
+		if (entry.type === "reset_boundary") break;
 		if (entry.type === "message" && entry.message.role === "assistant") {
 			previousAssistant = entry.message;
 			break;
@@ -234,6 +294,7 @@ function isFalseAbortAfterSnapshot(entries: readonly SessionEntry[], abortIndex:
 	}
 	for (let index = abortIndex - 1; index >= 0; index--) {
 		const entry = entries[index]!;
+		if (entry.type === "reset_boundary") break;
 		if (entry.type !== "message" && entry.type !== "custom_message") continue;
 		if (!isEvalSnapshotEntry(entry)) return false;
 		return !hasRestorableTurn(entries.slice(0, index + 1));
@@ -249,11 +310,12 @@ function isFalseAbortAfterSnapshot(entries: readonly SessionEntry[], abortIndex:
  */
 export function hasRestorableTurn(entries: readonly SessionEntry[]): boolean {
 	const tailIndex = findTailIndex(entries);
+	if (tailIndex < 0) return false;
 	for (let index = entries.length - 1; index > tailIndex; index--) {
 		if (readSessionExit(entries[index]!)?.kind === "normal") return false;
 	}
-	const tail = tailIndex >= 0 ? entries[tailIndex]! : undefined;
-	if (tail?.type === "message" && isInterruptedTurnAbort(tail.message)) {
+	const tail = entries[tailIndex]!;
+	if (tail.type === "message" && isInterruptedTurnAbort(tail.message)) {
 		return !isFalseAbortAfterSnapshot(entries, tailIndex);
 	}
 	return findUnfinishedTurn(entries, { assumeExit: true }) !== undefined;
@@ -304,11 +366,14 @@ export function createSessionInterruptedTurnAbortMessage(
 	const entries: SessionEntry[] = [];
 	let haveTail = false;
 	let haveExit = false;
-	for (const entry of session.iterateBranchMatchingNewestFirst(metadata =>
-		metadata.type === "message"
-			? !haveTail || metadata.messageRole === "assistant"
-			: !haveTail && !haveExit && metadata.type === "custom" && metadata.customType === SESSION_EXIT_CUSTOM_TYPE,
+	for (const entry of session.iterateBranchMatchingNewestFirst(
+		metadata =>
+			metadata.type === "reset_boundary" ||
+			(metadata.type === "message"
+				? !haveTail || metadata.messageRole === "assistant"
+				: !haveTail && !haveExit && metadata.type === "custom" && metadata.customType === SESSION_EXIT_CUSTOM_TYPE),
 	)) {
+		if (entry.type === "reset_boundary") break;
 		if (entry.type === "message") {
 			entries.push(entry);
 			haveTail = true;
@@ -321,11 +386,14 @@ export function createSessionInterruptedTurnAbortMessage(
 	return createInterruptedTurnAbortMessage(entries.reverse(), fallbackModel, options);
 }
 
-/** Whether a persisted process exit follows the branch's last message. */
+/**
+ * Whether a persisted process exit follows the branch's last message: the
+ * branch's writer is gone, so resume recovery owns its interrupted tail.
+ */
 export function sessionExitFollowsLastMessage(entries: Iterable<SessionEntry>): boolean {
 	let follows = false;
 	for (const entry of entries) {
-		if (entry.type === "message") follows = false;
+		if (entry.type === "message" || entry.type === "reset_boundary") follows = false;
 		else if (readSessionExit(entry)) follows = true;
 	}
 	return follows;
@@ -353,6 +421,12 @@ export function createInterruptedToolResults(
 	let assistant: AssistantMessage | undefined;
 	const pending = new Map<string, PendingToolCallRecord>();
 	for (const entry of entries) {
+		if (entry.type === "reset_boundary") {
+			pending.clear();
+			tail = undefined;
+			assistant = undefined;
+			continue;
+		}
 		if (entry.type === "message") {
 			tail = entry.message;
 			if (entry.message.role === "assistant") assistant = entry.message;
@@ -383,7 +457,7 @@ export function createInterruptedToolResults(
 					type: "text",
 					text:
 						context === "fork"
-							? "The parent session may still be running this tool; its outcome is unknown."
+							? "Owned by the parent session, which may still be running this tool; its outcome is unknown."
 							: INTERRUPTED_TOOL_RESULT_TEXT,
 				},
 			],
@@ -443,6 +517,21 @@ export function summarizeToolArguments(args: unknown): ToolArgumentSummary | und
 		summary.path = truncateSummaryField(args.path);
 	}
 	return summary.command !== undefined || summary.path !== undefined ? summary : undefined;
+}
+
+/**
+ * When each tool call among `entries` began running (wall-clock ms), by call id, from its
+ * `tool_execution_start` marker: a transcript rebuild times the replayed call's run from it.
+ */
+export function toolExecutionStartTimes(entries: readonly SessionEntry[]): Map<string, number> {
+	const starts = new Map<string, number>();
+	for (const entry of entries) {
+		const start = readToolExecutionStart(entry);
+		if (!start) continue;
+		const at = Date.parse(start.startedAt);
+		if (Number.isFinite(at)) starts.set(start.toolCallId, at);
+	}
+	return starts;
 }
 
 function readToolExecutionStart(entry: SessionEntry): ToolExecutionStartData | undefined {
@@ -519,8 +608,25 @@ function applyMessageEntry(pending: Map<string, PendingToolCallRecord>, message:
 
 /** Finds tool calls left pending at the end of a session branch. */
 export function collectPendingToolCalls(entries: Iterable<SessionEntry>): PendingToolCallDiagnostic[] {
+	const entryList = Array.isArray(entries) ? (entries as readonly SessionEntry[]) : [...entries];
 	const pending = new Map<string, PendingToolCallRecord>();
-	for (const entry of entries) {
+	// Every assistant message replaces the pending set, so the scan starts at the last one
+	// (or after the last /clear boundary): reading an earlier message's content would load
+	// stowed history back from the cold store.
+	let start = entryList.length - 1;
+	while (start >= 0) {
+		const entry = entryList[start]!;
+		if (entry.type === "reset_boundary") {
+			start++;
+			break;
+		}
+		if (entry.type === "message" && entry.message.role === "assistant") {
+			break;
+		}
+		start--;
+	}
+	for (let index = Math.max(start, 0); index < entryList.length; index++) {
+		const entry = entryList[index];
 		if (entry.type === "message") {
 			applyMessageEntry(pending, entry.message);
 			continue;
@@ -628,7 +734,9 @@ export function restoreTerminatedBashJobs(
 ): void {
 	const commands = new Map<string, string>();
 	const running = new Map<string, InterruptedBashJob>();
-	for (const entry of entries) {
+	const start = entries.findLastIndex(entry => entry.type === "reset_boundary") + 1;
+	for (let index = start; index < entries.length; index++) {
+		const entry = entries[index]!;
 		if (entry.type === "custom_message") {
 			if (entry.customType === "async-result") forgetSettledJobDetails(entry.details, running, true);
 			continue;

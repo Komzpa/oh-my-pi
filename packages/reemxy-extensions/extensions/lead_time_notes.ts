@@ -1,9 +1,9 @@
 import { formatLocalTimestamp, type DeadlineState } from "./deadlines";
 import { prompt } from "@oh-my-pi/pi-utils";
-import { singleLine, truncateToWidth } from "@oh-my-pi/pi-tui";
-import type { TodoScheduleInput, TodoPlanForecast } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { singleLine, truncateToWidth } from "@oh-my-pi/pi-coding-agent/utils/text-width";
+import type { TodoScheduleInput, TodoPlanForecast } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import chainInstructions from "./todo_dispatch-chain.md" with { type: "text" };
-import { todoRowAfterWorker } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoRowAfterWorker } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import planfactNote from "./planfact-note.md" with { type: "text" };
 import { selectBranchNewestFirst } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";

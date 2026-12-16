@@ -1,4 +1,4 @@
-import type { TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { prompt } from "@oh-my-pi/pi-utils";
 import template from "./attempt-receipt.md" with { type: "text" };
 

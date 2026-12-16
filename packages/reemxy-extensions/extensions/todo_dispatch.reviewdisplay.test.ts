@@ -1,6 +1,6 @@
 // @ts-nocheck -- replay frozen production rows through runtime hooks and the shared forecast.
 import { expect, test, spyOn } from "bun:test";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import * as todos from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch, { idleUserReviewRefusal } from "./todo_dispatch";
 import { probeReviewPage } from "./todo_review_opener";
@@ -8,8 +8,8 @@ import {
 	forecastTodoPlan,
 	formatPlanForecastDisplay,
 	formatTaskForecastDisplay,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import { isClosedTodo } from "@oh-my-pi/pi-tui/tools/todo";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import { isClosedTodo } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import live from "./fixtures/reviewdisplay-dc-live.json";
 const now = Date.parse("2026-11-05T14:23:00Z");
 const url = "http://localhost:8767/review/dc/";

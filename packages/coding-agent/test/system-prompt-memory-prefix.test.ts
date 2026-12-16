@@ -72,7 +72,7 @@ async function start(cwd: string, manager: SessionManager, memory: string, menta
 	});
 	state.mentalModelsSnippet = mentalModel;
 	session.setHindsightSessionState(state);
-	await session.refreshBaseSystemPrompt();
+	await session.proposeHeadRefresh();
 	return { session, requests };
 }
 
@@ -93,7 +93,7 @@ it("keeps fresh-session system bytes identical while delivering different recall
 	expect(JSON.stringify(first.requests[0].messages)).toContain("deploy host alpha");
 	expect(JSON.stringify(first.requests[0].messages)).toContain("<mental_models>tabs</mental_models>");
 	expect(JSON.stringify(second.requests[0].messages)).toContain("deploy host beta");
-	await first.session.refreshBaseSystemPrompt();
+	await first.session.proposeHeadRefresh();
 	await first.session.prompt("Continue");
 	expect(first.requests[1].systemPrompt).toEqual(first.requests[0].systemPrompt);
 	expect(JSON.stringify(first.requests[1].messages).match(/<memories>/g)).toHaveLength(1);

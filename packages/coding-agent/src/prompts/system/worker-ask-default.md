@@ -1,3 +1,3 @@
-{{#each questions}}
-Answer to {{id}} [{{questionId}}]: {{{proposedDefault}}}
-{{/each}}
+{% for q in questions %}
+Answer to {{q.id}} [{{q.questionId}}]: {{q.proposedDefault}}
+{% endfor %}

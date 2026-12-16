@@ -9,7 +9,7 @@ import {
 	todoNeedsOwnerDecision,
 	todoRowAfterWorker,
 	type TodoSchedule,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import brief from "./delivery-critic.md" with { type: "text" };
 
 export const CRITIC_TIMEOUT_MS = 15 * 60_000;

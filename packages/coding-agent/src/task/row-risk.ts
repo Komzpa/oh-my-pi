@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { getBaseConfigRoot, isEnoent } from "@oh-my-pi/pi-utils";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseRowRiskFile, type RowRiskOptions } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { parseRowRiskFile, type RowRiskOptions } from "../tools/todo-row-risk";
 import type { ModelRegistry } from "../config/model-registry";
 import { resolveConfiguredModelPatterns, resolveModelRoleValue } from "../config/model-resolver";
 import type { Settings } from "../config/settings";

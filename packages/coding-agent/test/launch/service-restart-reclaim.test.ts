@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { TERMINAL_STATES } from "@oh-my-pi/pi-tui/apps/ps-data";
+import { TERMINAL_STATES } from "../../src/cli/ps-model";
 import { ModelRegistry } from "../../src/config/model-registry";
 import { closeDaemonClient, probeDaemon } from "../../src/daemon/client";
 import { DAEMON_RESUME_LEASE_GRACE_ENV, type UnitSnapshot } from "../../src/daemon/protocol";
@@ -115,7 +115,7 @@ describe("named services across an in-place restart", () => {
 			agentRegistry: new AgentRegistry(),
 			authStorage,
 			modelRegistry: new ModelRegistry(authStorage),
-			settings: Settings.isolated({ "async.enabled": false, "compaction.enabled": false }),
+			settings: Settings.isolated({ "compaction.enabled": false }),
 			model,
 			disableExtensionDiscovery: true,
 			skills: [],

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import type { TodoSchedule } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import { classifyTodoDisplayRow } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import type { TodoSchedule } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import { classifyTodoDisplayRow } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { buildTodoSchedulePatchEdit, patchTodoSchedule } from "../../coding-agent/src/session/todo-schedule-patch";
 import { getLatestTodoPhasesFromEntries, USER_TODO_EDIT_CUSTOM_TYPE } from "../../coding-agent/src/tools/todo";
 import type { SessionEntry } from "../../coding-agent/src/session/session-entries";

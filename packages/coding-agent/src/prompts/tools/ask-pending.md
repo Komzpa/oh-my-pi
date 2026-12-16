@@ -1,11 +1,11 @@
-Pending question {{id}}{{#if sessionId}} in session {{sessionId}}{{/if}}.
-{{#each questions}}
+Pending question {{id}}{% if sessionId %} in session {{sessionId}}{% endif %}.
+{% for q in questions %}
 
-[{{id}}] {{question}}
-{{#each options}}
-- {{label}}{{#if description}}: {{description}}{{/if}}
-{{/each}}
-{{/each}}
+[{{q.id}}] {{q.question}}
+{% for opt in q.options %}
+- {{opt.label}}{% if opt.description %}: {{opt.description}}{% endif %}
+{% endfor %}
+{% endfor %}
 
 Interactive hosts open the HTML form without blocking independent work. Explicit submission sends normal user-chat replies as `Answer to <tool-call-id> [<field-name>]: <answer>`. You may instead reply in this session's normal chat, mentioning the field name when needed. Custom answers are welcome.
 No answer or approval has been received. Continue independent work; only actions depending on this answer must wait. Do not treat silence, a recommendation, or a timeout as consent.

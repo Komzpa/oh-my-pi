@@ -1,6 +1,6 @@
 /**
  * Reemxy user-wait additions on top of the host todo forecast engine
- * (`@oh-my-pi/pi-tui/tools/todo-schedule`). The engine itself, including `parseUserWait` and the
+ * (`@oh-my-pi/pi-coding-agent/tools/todo-schedule`). The engine itself, including `parseUserWait` and the
  * "waits for you" rendering, lives only in the host module; this file adds the rules that belong
  * to the Reemxy dispatcher:
  *
@@ -22,7 +22,7 @@ import {
 	type TodoScheduleInput,
 	type TodoScheduleInputTask,
 	type TodoTaskForecast,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 export type TodoAwayPlanningIssueCode = TodoPlanningIssue["code"] | "user-wait-without-proposal";
 

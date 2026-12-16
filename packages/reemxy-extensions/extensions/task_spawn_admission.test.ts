@@ -1,6 +1,6 @@
-import { todoWorkAttempts } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import type { TaskToolDetails } from "@oh-my-pi/pi-tui/tools/task";
-import type { AgentToolCall, SpeculativeOperationSink } from "@oh-my-pi/pi-agent-core";
+import { todoWorkAttempts } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import type { AgentToolCall, SpeculativeLaunchAuthorizer } from "@oh-my-pi/pi-agent-core";
 import type { TaskLaunchSession } from "@oh-my-pi/pi-coding-agent/task/speculative-launch";
 import { afterEach, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
@@ -13,7 +13,7 @@ import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import * as discovery from "@oh-my-pi/pi-coding-agent/task/discovery";
 import * as executor from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { type } from "@oh-my-pi/omptype";
 import { createRouterState, routeSubagentSpawn } from "./agent_router";
 
@@ -84,7 +84,7 @@ async function fixture() {
 	const session = {
 		cwd: dir,
 		hasUI: false,
-		settings: Settings.isolated({ "async.enabled": true, "task.batch": true, "task.maxConcurrency": 1 }),
+		settings: Settings.isolated({ "task.batch": true, "task.maxConcurrency": 1 }),
 		getSessionFile: () => null,
 		getTodoPhases: () => phases,
 		setTodoPhases: next => {
@@ -182,14 +182,11 @@ for (const streamed of [false, true])
 				if (event.phase === "admission") admitted.resolve();
 				return result;
 			};
-			const sink: SpeculativeOperationSink = {
-				maxInFlight: 2,
-				admit: async () => undefined,
+			const authorizer: SpeculativeLaunchAuthorizer = {
 				authorizeLaunch: async () => ({ allowed: true }),
-				close: () => {},
 			};
 			const call: AgentToolCall = { type: "toolCall", id: "wait-progress", name: "task", arguments: {} };
-			const stream = await f.tool.speculation.stream!.open({ coordinator: sink, parentToolCallId: call.id });
+			const stream = await f.tool.speculation.stream!.open({ coordinator: authorizer, parentToolCallId: call.id });
 			if (!stream) throw new Error("Speculation unavailable");
 			stream.update(call, JSON.stringify(args));
 			stream.finalize({ toolCall: call, args });
@@ -253,14 +250,11 @@ test("claim acquired after admission still fails through runtime gate", async ()
 
 test("streamed conflicting item cannot launch speculatively before dispatch", async () => {
 	const f = await fixture();
-	const sink: SpeculativeOperationSink = {
-		maxInFlight: 2,
-		admit: async () => undefined,
+	const authorizer: SpeculativeLaunchAuthorizer = {
 		authorizeLaunch: async () => ({ allowed: true }),
-		close: () => {},
 	};
 	const call: AgentToolCall = { type: "toolCall", id: "streamed", name: "task", arguments: {} };
-	const streamed = await f.tool.speculation.stream!.open({ coordinator: sink, parentToolCallId: call.id });
+	const streamed = await f.tool.speculation.stream!.open({ coordinator: authorizer, parentToolCallId: call.id });
 	if (!streamed) throw new Error("Speculation unavailable");
 	const args = { context: "Independent assigned paths", tasks: [f.items[0]] };
 	streamed.update(call, JSON.stringify(args));
@@ -286,7 +280,8 @@ test("non-resource deterministic gate also refuses before job registration", asy
 
 test("synchronous fallback waits for release and runs both items", async () => {
 	const f = await fixture();
-	f.session.settings = Settings.isolated({ "async.enabled": false, "task.batch": true });
+	f.session.asyncJobManager = undefined;
+	f.session.settings = Settings.isolated({ "task.batch": true });
 	const pending = f.tool.execute("sync", { context: "Independent paths", tasks: f.items });
 	await Bun.sleep(20);
 	f.phases[0].tasks[0].status = "completed";

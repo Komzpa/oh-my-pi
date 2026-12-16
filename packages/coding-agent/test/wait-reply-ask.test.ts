@@ -22,8 +22,8 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { BUILTIN_TOOLS, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { AskTool } from "@oh-my-pi/pi-coding-agent/tools/ask";
 import { WaitTool } from "@oh-my-pi/pi-coding-agent/tools/wait";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+import { initTheme } from "../src/ui/theme/service";
 
 describe("a reply wait on an agent in `ask`", () => {
 	let tempDir: string;
@@ -32,7 +32,7 @@ describe("a reply wait on an agent in `ask`", () => {
 	let session: AgentSession | undefined;
 
 	beforeAll(async () => {
-		await initTheme(false);
+		initTheme();
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `pi-wait-reply-ask-${Snowflake.next()}-`));
 		authStorage = await AuthStorage.create(path.join(tempDir, "auth.db"));
 		authStorage.keys.setRuntime("openai", "test-key");
@@ -76,7 +76,7 @@ describe("a reply wait on an agent in `ask`", () => {
 			agentDir: tempDir,
 			modelRegistry,
 			sessionManager: SessionManager.inMemory(),
-			settings: Settings.isolated({ "async.enabled": false }),
+			settings: Settings.isolated(),
 			model: getBundledModel("openai", "gpt-4o-mini"),
 			hasUI: true,
 			disableExtensionDiscovery: true,

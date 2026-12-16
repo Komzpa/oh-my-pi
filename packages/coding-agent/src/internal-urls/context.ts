@@ -4,9 +4,12 @@
  * per-tool literals, so every handler sees the same caller identity.
  */
 import type { ToolSession } from "../tools";
+import { owningSessionId } from "../tools/session-id";
 import { getExperimentalContextSession } from "../tools/context-notes";
+import type { MCPElicitHandler } from "../mcp/types";
 import type { LocalProtocolOptions } from "./local-protocol";
 import type { ResolveContext, WriteContext } from "./types";
+import type { SessionEntry } from "../session/session-entries";
 
 import { cfgCompactionExperimentalContextManagement } from "../session/context-settings";
 
@@ -40,22 +43,32 @@ export function contextLocalProtocolOptions(session: ToolSession): LocalProtocol
 /** The single ResolveContext builder for a tool session; replaces per-tool literal assembly. */
 export function sessionResolveContext(
 	session: ToolSession,
-	options: { signal?: AbortSignal; skipDirectoryListing?: boolean; containSkillPaths?: boolean } = {},
+	options: {
+		signal?: AbortSignal;
+		elicit?: MCPElicitHandler;
+		skipDirectoryListing?: boolean;
+		containSkillPaths?: boolean;
+	} = {},
 ): ResolveContext {
 	return {
 		cwd: session.cwd,
+		activeRepoRoot: session.getActiveRepoRoot?.(),
 		settings: session.settings,
 		signal: options.signal,
+		elicit: options.elicit,
 		sessionFile: session.getSessionFile() ?? undefined,
+		sessionStorage: session.sessionManager?.getStorage?.(),
 		experimentalContextManagement: cfgCompactionExperimentalContextManagement.get(session.settings) === true,
 		// Invoked only for history://current/full: that export requires the uncompacted transcript.
 		// Keep this lazy so ordinary internal URL reads never materialize the branch.
 		getSessionBranch: () => getExperimentalContextSession(session).getBranch(),
-		sessionId: session.sessionManager?.getSessionId?.() ?? session.getSessionId?.() ?? undefined,
+		sessionId: owningSessionId(session),
 		agentRegistry: session.agentRegistry,
 		localProtocolOptions: contextLocalProtocolOptions(session),
 		getSessionBranchView: () => {
-			const manager = getExperimentalContextSession(session);
+			const manager = getExperimentalContextSession(session) as ReturnType<typeof getExperimentalContextSession> & {
+				getBranchView?: () => readonly SessionEntry[];
+			};
 			return manager.getBranchView?.() ?? manager.getBranch();
 		},
 		skills: session.skills,

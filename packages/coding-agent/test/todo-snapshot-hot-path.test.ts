@@ -1,5 +1,5 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 import { TodoTracker, type TodoTrackerHost } from "../src/session/todo-tracker";
 
 afterEach(() => mock.restore());

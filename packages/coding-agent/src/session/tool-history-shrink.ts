@@ -16,8 +16,8 @@ import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { registerMessageCacheInvalidator } from "@oh-my-pi/pi-agent-core/compaction/message-cache";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { normalizeResponsesToolCallId } from "@oh-my-pi/pi-ai/utils";
-import { isUserTurnInitiator } from "@oh-my-pi/pi-tui/chat/messages";
-import { truncateHeadBytes, truncateTailBytes } from "@oh-my-pi/pi-tui/tools/streaming-output";
+import { isUserTurnInitiator } from "./transcript/messages";
+import { truncateHeadBytes, truncateTailBytes } from "../tools/streaming-output";
 import { stringifyJson } from "@oh-my-pi/pi-utils";
 
 /** Argument strings above this many UTF-8 bytes are replaced by a marker. */

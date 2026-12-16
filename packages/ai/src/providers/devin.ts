@@ -1,5 +1,5 @@
 import { promisify } from "node:util";
-import { gunzipSync, gzip } from "node:zlib";
+import { gzip } from "node:zlib";
 
 import { classifyModel } from "@oh-my-pi/pi-catalog/compat/taxonomy";
 import {
@@ -28,10 +28,11 @@ import {
 	StopReason,
 } from "@oh-my-pi/pi-catalog/discovery/devin-proto";
 import { create, fromBinary, toBinary } from "@oh-my-pi/pi-catalog/discovery/protobuf";
-import { calculateCost } from "@oh-my-pi/pi-catalog/models";
+import { calculateUsageCost } from "@oh-my-pi/pi-catalog/models";
 import { DEVIN_DEFAULT_BASE_URL, devinCliMetadata } from "@oh-my-pi/pi-catalog/wire/devin";
 import { decodeDevinUnaryMessage } from "@oh-my-pi/pi-catalog/wire/devin-proto";
 import { isRecord, logger, parseStreamingJsonThrottled, sanitizeText } from "@oh-my-pi/pi-utils";
+import { asUnsharedBytes } from "@oh-my-pi/pi-utils/bytes";
 import * as AIError from "../error";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 
@@ -42,6 +43,8 @@ import type {
 	DeveloperMessage,
 	Message,
 	Model,
+	ModelCost,
+	ServiceTier,
 	StreamFunction,
 	StreamOptions,
 	TextContent,
@@ -69,6 +72,7 @@ import {
 	responsesCallComponent,
 	transformMessages,
 } from "./transform-messages";
+import { failStream, finishStream } from "./assistant-stream";
 
 /** Base host for Codeium/Windsurf's Cascade chat API (Connect protocol over HTTP/1.1). */
 export const DEVIN_API_URL = DEVIN_DEFAULT_BASE_URL;
@@ -80,6 +84,8 @@ export interface DevinOptions extends StreamOptions {
 	sessionId?: string;
 	/** Wire model uid selected after thinking-effort routing. */
 	chatModelUid?: string;
+	/** `priority` (`/fast`) sends the model's fast-lane twin of `chatModelUid`; other tiers are ignored. */
+	serviceTier?: ServiceTier;
 }
 
 const CHAT_MESSAGE_PATH = "/exa.api_server_pb.ApiServerService/GetChatMessage";
@@ -88,6 +94,7 @@ const DEVIN_AUTH_PATH = "/exa.auth_pb.AuthService/GetUserJwt";
 
 /** Off the event loop: a synchronous gzip stalls the TUI on a multi-MB transcript. */
 const gzipAsync = promisify(gzip);
+const trailerDecoder = new TextDecoder();
 
 /**
  * Cascade forwards replayed tool-call ids to the backend serving the chat model;
@@ -193,6 +200,7 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 			stopReason: "stop",
 			timestamp: Date.now(),
 		};
+		let cost: ModelCost = model.cost;
 
 		let currentTextBlock: TextContent | null = null;
 		let currentThinkingBlock: ThinkingContent | null = null;
@@ -208,6 +216,11 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 		// Content index recorded at push, so deltas never scan `output.content`.
 		const blockIndices = new Map<TextContent | ThinkingContent | ToolCall, number>();
 		let activeToolCallId: string | undefined;
+		// Devin streams the turn's thought signature as `delta_signature` pieces,
+		// often on frames without `delta_thinking` (Gemini signs replies that have
+		// no visible thinking at all), and names its issuer in `delta_signature_type`.
+		let signature = "";
+		let signatureType = "";
 		let latestStopReason = StopReason.UNSPECIFIED;
 
 		const markFirstToken = () => {
@@ -262,7 +275,7 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 							isResponsesFamilyApi(source.api) ? responsesCallComponent(id) : id,
 							DEVIN_TOOL_CALL_ID_MAX_LENGTH,
 						),
-					DEVIN_TOOL_CALL_ID_MAX_LENGTH,
+					{ maxNormalizedToolCallIdLength: DEVIN_TOOL_CALL_ID_MAX_LENGTH },
 				),
 			};
 			// Router models (`adaptive`) are not valid chat model uids: the server
@@ -273,7 +286,20 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 				assignment = await assignDevinModel(model, turn, chatBaseUrl, fetchImpl, options?.signal);
 				output.upstreamModel = assignment.modelUid;
 			}
-			let request = buildDevinChatRequest(model, context, options, turn, assignment);
+			// `/fast`: the effort's wire uid swaps for its fast-lane twin, billed at the lane's card.
+			const lane = assignment === undefined && options?.serviceTier === "priority" ? model.priorityLane : undefined;
+			const fastUid = lane?.routes[options?.chatModelUid ?? model.requestModelId ?? model.id];
+			if (lane && fastUid !== undefined) {
+				output.serviceTier = "priority";
+				cost = lane.cost;
+			}
+			let request = buildDevinChatRequest(
+				model,
+				context,
+				fastUid === undefined ? options : { ...options, chatModelUid: fastUid },
+				turn,
+				assignment,
+			);
 			const replacementRequest = await options?.onPayload?.(request, model);
 			if (replacementRequest !== undefined) request = replacementRequest as typeof request;
 			const reqBytes = toBinary(GetChatMessageRequestSchema, request);
@@ -336,8 +362,9 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 
 				for (const { flags: flag, payload } of frameDecoder.decode(value)) {
 					if (flag & CONNECT_END_STREAM_FLAG) {
-						const trailerBytes = flag & CONNECT_COMPRESSED_FLAG ? gunzipSync(payload) : payload;
-						const trailerError = readConnectTrailerError(trailerBytes.toString("utf8").trim());
+						const trailerBytes =
+							flag & CONNECT_COMPRESSED_FLAG ? Bun.gunzipSync(asUnsharedBytes(payload)) : payload;
+						const trailerError = readConnectTrailerError(trailerDecoder.decode(trailerBytes).trim());
 						if (trailerError) {
 							// #4218: these rejections carry no HTTP error body, so the raw
 							// trailer is the only server-side evidence. Log it with the
@@ -404,7 +431,7 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 						continue;
 					}
 
-					const raw = flag & CONNECT_COMPRESSED_FLAG ? gunzipSync(payload) : payload;
+					const raw = flag & CONNECT_COMPRESSED_FLAG ? Bun.gunzipSync(asUnsharedBytes(payload)) : payload;
 					const msg = fromBinary(GetChatMessageResponseSchema, raw);
 					if (msg.messageId && !output.responseId) output.responseId = msg.messageId;
 					// The router reports the concrete model it landed on; it can differ
@@ -428,7 +455,6 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 							});
 						}
 						block.thinking += msg.deltaThinking;
-						if (msg.deltaSignature) block.thinkingSignature = msg.deltaSignature;
 						stream.push({
 							type: "thinking_delta",
 							contentIndex: blockIndices.get(block)!,
@@ -436,6 +462,9 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 							partial: output,
 						});
 					}
+
+					if (msg.deltaSignature) signature += msg.deltaSignature;
+					if (msg.deltaSignatureType) signatureType = msg.deltaSignatureType;
 
 					if (msg.deltaText) {
 						markFirstToken();
@@ -523,6 +552,24 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 
 			endTextBlock();
 			endThinkingBlock();
+			if (signature) {
+				const thinkingSignature = JSON.stringify({
+					signature,
+					type: signatureType,
+					modelUid: request.chatModelUid,
+				} satisfies DevinThoughtSignature);
+				const signed = output.content.find(block => block.type === "thinking");
+				if (signed) {
+					signed.thinkingSignature = thinkingSignature;
+				} else {
+					// A signed reply without thinking text keeps its signature on an empty
+					// thinking block, which the next turn replays.
+					const block: ThinkingContent = { type: "thinking", thinking: "", thinkingSignature, summary: false };
+					const contentIndex = output.content.push(block) - 1;
+					stream.push({ type: "thinking_start", contentIndex, partial: output });
+					stream.push({ type: "thinking_end", contentIndex, content: "", partial: output });
+				}
+			}
 			for (const [id, block] of toolBlocks) {
 				block.arguments = parseToolCallArguments(toolPartialJson.get(id));
 				stream.push({
@@ -537,26 +584,18 @@ export const streamDevin: StreamFunction<"devin-agent"> = (
 				toolBlocks.size > 0 ? "toolUse" : latestStopReason === StopReason.MAX_TOKENS ? "length" : "stop";
 			output.stopReason = doneReason;
 
-			calculateCost(model, output.usage, output.timestamp);
-			output.duration = performance.now() - startTime;
-			if (firstTokenTime) output.ttft = firstTokenTime - startTime;
-
-			stream.push({ type: "done", reason: doneReason, message: output });
-			stream.end();
+			calculateUsageCost(cost, output.usage, output.timestamp);
+			finishStream(stream, output, doneReason, startTime, firstTokenTime);
 		} catch (error) {
 			logger.error("devin: stream failed", { error: String(error) });
+			// Devin states a per-model cap only in prose ("rate limit for this model").
+			if (error instanceof Error && AIError.isModelScopedLimitText(error.message))
+				AIError.markModelScopedLimit(error);
 			const result = await AIError.finalize(error, { api: model.api, signal: options?.signal });
-			output.stopReason = result.stopReason;
-			output.errorStatus = result.status;
 			output.errorType = result.errorType;
 			output.errorCode = result.errorCode;
 			output.errorResetAt = result.errorResetAt;
-			output.errorId = result.id;
-			output.errorMessage = result.message;
-			output.duration = performance.now() - startTime;
-			if (firstTokenTime) output.ttft = firstTokenTime - startTime;
-			stream.push({ type: "error", reason: result.stopReason, error: output });
-			stream.end();
+			failStream(stream, output, result, startTime, firstTokenTime);
 		}
 	})();
 
@@ -751,6 +790,39 @@ function buildUserPrompt(msg: UserMessage | DeveloperMessage, messageId: string)
 	return create(ChatMessagePromptSchema, { messageId, source: ChatMessageSource.USER, prompt, images });
 }
 
+/**
+ * A Devin turn's thought signature with the provenance its replay needs:
+ * `ChatMessagePrompt.signature` (12), `signature_type` (18) and
+ * `signature_model_uid` (22), as the Devin CLI sends them. Persisted as JSON in
+ * {@link ThinkingContent.thinkingSignature} by {@link streamDevin}.
+ */
+interface DevinThoughtSignature {
+	/** Concatenated `delta_signature` pieces. */
+	signature: string;
+	/** `delta_signature_type`: the issuer (`gemini`, `anthropic`), empty when unreported. */
+	type: string;
+	/** `chatModelUid` of the request that produced the signature. */
+	modelUid: string;
+}
+
+/** Decode a persisted signature; turns recorded before the envelope hold the bare signature. */
+function decodeThoughtSignature(raw: string): DevinThoughtSignature {
+	if (raw.startsWith("{")) {
+		try {
+			const value: unknown = JSON.parse(raw);
+			if (
+				isRecord(value) &&
+				typeof value.signature === "string" &&
+				typeof value.type === "string" &&
+				typeof value.modelUid === "string"
+			) {
+				return { signature: value.signature, type: value.type, modelUid: value.modelUid };
+			}
+		} catch {}
+	}
+	return { signature: raw, type: "", modelUid: "" };
+}
+
 /** Map omp `Message` history onto Cascade `ChatMessagePrompt`s (USER / SYSTEM / TOOL channels). */
 function buildChatMessagePrompts(
 	messages: Message[],
@@ -768,14 +840,16 @@ function buildChatMessagePrompts(
 				msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
 			let promptText = "";
 			let thinkingText = "";
-			let signature = "";
+			let signed: DevinThoughtSignature | undefined;
 			const toolCalls: ChatToolCall[] = [];
 			for (const part of msg.content) {
 				if (part.type === "text") {
 					promptText += `${part.text}${isDemotedThinking(part) ? "\n" : ""}`;
 				} else if (part.type === "thinking") {
 					thinkingText += part.thinking;
-					if (isNativeDevinMessage && !signature && part.thinkingSignature) signature = part.thinkingSignature;
+					if (isNativeDevinMessage && !signed && part.thinkingSignature) {
+						signed = decodeThoughtSignature(part.thinkingSignature);
+					}
 				} else if (part.type === "toolCall") {
 					toolCalls.push(
 						create(ChatToolCallSchema, {
@@ -786,7 +860,7 @@ function buildChatMessagePrompts(
 					);
 				}
 			}
-			if (!promptText && !thinkingText && !signature && toolCalls.length === 0) continue;
+			if (!promptText && !thinkingText && !signed && toolCalls.length === 0) continue;
 			prompts.push(
 				create(ChatMessagePromptSchema, {
 					// Native assistant ids are bare UUIDs, like every other history row.
@@ -797,8 +871,9 @@ function buildChatMessagePrompts(
 					source: ChatMessageSource.SYSTEM,
 					prompt: promptText,
 					thinking: thinkingText,
-					signature,
-					signatureType: "",
+					signature: signed?.signature ?? "",
+					signatureType: signed?.type ?? "",
+					signatureModelUid: signed?.modelUid ?? "",
 					toolCalls,
 				}),
 			);

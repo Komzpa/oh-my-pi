@@ -1,7 +1,28 @@
 import type { AssistantMessage, ModelUsageHealth } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
-import type { TaskFallbackReason } from "@oh-my-pi/pi-tui/tools/task";
+import type { TaskFallbackReason } from "./session-entries";
 import { formatDuration } from "@oh-my-pi/pi-utils";
+import type { ModelFallbackCause } from "./session-entries";
+
+/** A fallback cause before the switch adds the model it leaves. */
+export type RetryFallbackCause = Omit<ModelFallbackCause, "from">;
+
+/** Why a failed turn moves the session off its model: a turn the agent loop stopped itself, or a failed request. */
+export function failedTurnFallbackCause(message: AssistantMessage): RetryFallbackCause {
+	return { trigger: message.errorFromAgentLoop ? "agent-loop" : "request-error", reason: message.errorMessage };
+}
+
+/** The reason `retry_fallback_applied` shows for a cause. */
+export function describeFallbackCause(cause: RetryFallbackCause): string | undefined {
+	switch (cause.trigger) {
+		case "request-error":
+			return `Request failed: ${cause.reason ?? "provider returned an error without details"}`;
+		case "agent-loop":
+			return `Turn stopped: ${cause.reason ?? "the agent loop gave no details"}`;
+		default:
+			return cause.reason;
+	}
+}
 
 /** Describe the health snapshot that actually caused a preflight switch. */
 export function describeUsageFallback(health: ModelUsageHealth, reservePercent: number): string {

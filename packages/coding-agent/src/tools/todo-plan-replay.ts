@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { calibrateTodoPlan, forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "./details/todo";
+import { calibrateTodoPlan, forecastTodoPlan } from "./todo-schedule";
 import { readLines } from "@oh-my-pi/pi-utils";
 import type { SessionEntry } from "../session/session-entries";
 import { getLatestTodoPhasesFromEntries, stampTaskTransitionTimes } from "./todo";

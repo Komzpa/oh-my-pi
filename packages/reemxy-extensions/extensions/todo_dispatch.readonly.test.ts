@@ -1,6 +1,7 @@
 // @ts-nocheck -- exercise registered hooks with recorded task calls.
 import { expect, test } from "bun:test";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { tmpdir } from "node:os";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import calls from "./fixtures/readonly-task-calls.json";
 import todoDispatch from "./todo_dispatch";
@@ -30,7 +31,7 @@ async function harness(rows) {
 	};
 	await todoDispatch(api, { reviewPageProbe: async () => 200, reviewPageOpener: () => {} });
 	const ctx = {
-		cwd: process.cwd(),
+		cwd: tmpdir(),
 		getTodoPreviewConfig: () => ({ enabled: false, paths: [], thresholdMinutes: 15 }),
 		sessionManager: {
 			getHeader: () => ({ id: "lead-action" }),

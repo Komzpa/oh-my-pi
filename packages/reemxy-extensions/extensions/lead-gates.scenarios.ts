@@ -5,7 +5,7 @@ import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import planCritic, { chiefCriticFixes } from "./plan_critic";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { capture, type LeadInstructionScenario } from "./lead-instructions.scenarios";
 import { admitAssignedResources } from "./agent_router";
 import { formatSpawnRefusal } from "../../coding-agent/src/task/spawn-refusal";
@@ -13,12 +13,12 @@ import { chiefFixNow } from "./fix_now";
 import { prompt } from "@oh-my-pi/pi-utils";
 import backoff from "../../coding-agent/src/prompts/steering/compaction-backoff.md" with { type: "text" };
 import todoDispatch, { SPRINT_STATE_ENTRY_TYPE } from "./todo_dispatch";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries, TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { findTodoExecutorTarget } from "@oh-my-pi/pi-coding-agent/tools/todo-executor";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 
 /** Registered-hook oracle: no shell or worker is executed by these probes. */
 export async function gateLocalityScenarios(only?: string) {
@@ -376,6 +376,7 @@ export async function leadGateScenarios(): Promise<LeadInstructionScenario[]> {
 		if (id === "compactloop")
 			scenario.context = prompt.render(backoff, {
 				model: "fixture",
+				reason: "",
 				window: 16000,
 				tokens: 15000,
 				fixedTokens: 14000,

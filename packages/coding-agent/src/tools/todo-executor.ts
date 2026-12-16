@@ -1,10 +1,6 @@
-import { todoInfraBreaker } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import {
-	todoEstimateMeanSeconds,
-	type TodoReworkAttempt,
-	type TodoSchedule,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoInfraBreaker } from "./todo-infra";
+import type { TodoPhase } from "./details/todo";
+import { todoEstimateMeanSeconds, type TodoReworkAttempt, type TodoSchedule } from "./todo-schedule";
 import { stripOmpCollisionSuffixChain } from "../task/id-collision";
 
 export interface TodoExecutorObservation {

@@ -4,8 +4,8 @@ import { selectBranchNewestFirst, selectLatestBranchEntry } from "@oh-my-pi/pi-c
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { truncateMiddleToWidth } from "@oh-my-pi/pi-tui/render/render-utils";
-import { todoMatchesAnyDescription } from "@oh-my-pi/pi-tui/tools/todo";
+import { truncateMiddle as truncateMiddleToWidth } from "@oh-my-pi/pi-tui/text/width";
+import { todoMatchesAnyDescription } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { prompt } from "@oh-my-pi/pi-utils";
 import gateNotices from "./gate-notices.md" with { type: "text" };
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";

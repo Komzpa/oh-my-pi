@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { patchTodoSchedule } from "@oh-my-pi/pi-coding-agent/session/todo-schedule-patch";
 import agentRouter, { routeSubagentSpawn } from "./agent_router";
 import { liveWorkerRows, workerToolPreflight } from "./dispatch_preflight";

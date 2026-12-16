@@ -1,7 +1,7 @@
 import { formatAge } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
-import { sanitizeDisplayLine } from "@oh-my-pi/pi-tui/overlays/extensions/display-text";
-import { shortenPath } from "@oh-my-pi/pi-tui/render/render-utils";
+import { sanitizeDisplayLine } from "../extensibility/inventory/display-text";
+import { shortenPath } from "../utils/render-utils";
 import {
 	COLLAB_REGISTRY_VERSION,
 	type PeerDeliveryReceipt,

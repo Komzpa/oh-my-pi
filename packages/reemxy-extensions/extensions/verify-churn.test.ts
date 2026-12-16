@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { todoRowDeliveryKey } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import { todoRowDeliveryKey } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { applyTodoExecutorObservation } from "@oh-my-pi/pi-coding-agent/tools/todo-executor";
 import fixture from "./fixtures/dc-verify-churn.json";
 import { queueDeliveryCritic, type DeliveryRow } from "./delivery_critic";

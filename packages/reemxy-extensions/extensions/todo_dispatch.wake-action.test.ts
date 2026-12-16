@@ -3,7 +3,7 @@ import { afterEach, expect, test, spyOn, vi } from "bun:test";
 import { Type } from "@sinclair/typebox";
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch, { formatMeasuredPlanForecast } from "./todo_dispatch";
 import syntheticPlan from "./fixtures/churndep-plan.json";

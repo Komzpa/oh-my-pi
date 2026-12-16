@@ -1,6 +1,6 @@
-import { inflateSync } from "node:zlib";
 import type { BoxEdges, ImageContent } from "@oh-my-pi/pi-ai";
 import { JUDGMENT_IMAGE_PATCH_SIDE, judgmentImagePatches } from "@oh-my-pi/pi-catalog/compat/judgment-images";
+import { parseImageMetadata } from "@oh-my-pi/pi-utils/mime";
 import { encodeRawPng } from "./png-encode";
 
 export interface ImageResizeOptions {
@@ -79,6 +79,18 @@ function readUint32BE(buffer: Uint8Array, offset: number): number {
 	return ((buffer[offset] << 24) | (buffer[offset + 1] << 16) | (buffer[offset + 2] << 8) | buffer[offset + 3]) >>> 0;
 }
 
+function readUint32LE(buffer: Uint8Array, offset: number): number {
+	return (buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16) | (buffer[offset + 3] << 24)) >>> 0;
+}
+
+function matchesAscii(bytes: Uint8Array, offset: number, text: string): boolean {
+	if (offset + text.length > bytes.length) return false;
+	for (let i = 0; i < text.length; i++) {
+		if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+	}
+	return true;
+}
+
 function readPngHeaderDimensions(buffer: Uint8Array): ImageHeaderDimensions | undefined {
 	if (buffer.length < 24) return undefined;
 	if (
@@ -118,8 +130,8 @@ function mayHaveAlpha(input: Uint8Array): boolean {
 	return false;
 }
 
-/** 8-bit RGBA pixels read back from `Bun.Image`. */
-interface RgbaPixels {
+/** 8-bit RGBA pixels, row-major. */
+export interface RgbaPixels {
 	width: number;
 	height: number;
 	pixels: Uint8Array;
@@ -131,58 +143,93 @@ export type ImageContentInspection =
 	| undefined;
 
 /**
- * Read Bun.Image's unfiltered 8-bit RGB/RGBA PNG output as RGBA. Opaque RGB
- * output gets alpha 255. Other layouts remain inconclusive rather than rejecting content.
+ * `image`'s pixels as RGBA (opaque when it decodes to RGB). `Bun.Image` has no raw output,
+ * so this reads its uncompressed PNG, whose rows it leaves unfiltered; `undefined` for any
+ * other layout.
  */
-async function readRgba(image: Bun.Image): Promise<RgbaPixels | undefined> {
-	const png = await image.png({ compressionLevel: 0 }).bytes();
-	let width = 0;
-	let height = 0;
-	let channels = 0;
-	const idat: Uint8Array[] = [];
-	for (let offset = 8; offset + 12 <= png.length; offset += 12 + readUint32BE(png, offset)) {
-		const type = String.fromCharCode(...png.subarray(offset + 4, offset + 8));
-		const data = png.subarray(offset + 8, offset + 8 + readUint32BE(png, offset));
-		if (type === "IHDR") {
-			width = readUint32BE(data, 0);
-			height = readUint32BE(data, 4);
-			// 8-bit RGB or RGBA, not interlaced.
-			if (data[8] === 8 && data[12] === 0) channels = data[9] === 6 ? 4 : data[9] === 2 ? 3 : 0;
-		} else if (type === "IDAT") {
-			idat.push(data);
-		} else if (type === "IEND") {
-			break;
+export async function readRgba(image: Bun.Image): Promise<RgbaPixels | undefined> {
+	const png = (await image.png({ compressionLevel: 0 }).bytes()) as Uint8Array<ArrayBuffer>;
+	const width = readUint32BE(png, 16);
+	const height = readUint32BE(png, 20);
+	const channels = png[25] === 6 ? 4 : png[25] === 2 ? 3 : 0;
+	if (!channels || png[24] !== 8 || png[28] !== 0) return undefined;
+	// Bun emits many small IDAT chunks. The PNG is private to this readback; gather
+	// their zlib stream in its own buffer, always writing behind the next chunk.
+	let length = 0;
+	for (let offset = 33; offset + 12 <= png.length;) {
+		const size = readUint32BE(png, offset);
+		if (readUint32BE(png, offset + 4) === 0x49444154) {
+			png.copyWithin(length, offset + 8, offset + 8 + size);
+			length += size;
 		}
+		offset += 12 + size;
 	}
-	if (!channels) return undefined;
-	const raw = inflateSync(Buffer.concat(idat));
 	const stride = width * channels;
+	// This is our native encoder's zlib stream, not untrusted input. Skip its
+	// two-byte header and four-byte Adler-32 footer for one-shot raw inflate.
+	const raw = Bun.inflateSync(png.subarray(2, length - 4), { library: "libdeflate" });
 	if (raw.length !== (stride + 1) * height) return undefined;
-	const pixels = new Uint8Array(width * height * 4);
-	for (let y = 0; y < height; y++) {
-		const row = y * (stride + 1);
+	if (channels === 4) {
+		for (let y = 0; y < height; y++) {
+			const row = y * (stride + 1);
+			if (raw[row] !== 0) return undefined;
+			raw.copyWithin(y * stride, row + 1, row + 1 + stride);
+		}
+		return { width, height, pixels: raw.subarray(0, height * stride) };
+	}
+	const pixels = new Uint8Array(width * 4 * height);
+	let out = 0;
+	for (let row = 0; row < raw.length; row += stride + 1) {
 		if (raw[row] !== 0) return undefined;
-		if (channels === 4) {
-			pixels.set(raw.subarray(row + 1, row + 1 + stride), y * width * 4);
-		} else {
-			for (let x = 0; x < width; x++) {
-				const source = row + 1 + x * 3;
-				const target = (y * width + x) * 4;
-				pixels.set(raw.subarray(source, source + 3), target);
-				pixels[target + 3] = 255;
-			}
+		for (let i = row + 1, end = i + stride; i < end; i += 3) {
+			pixels[out++] = raw[i];
+			pixels[out++] = raw[i + 1];
+			pixels[out++] = raw[i + 2];
+			pixels[out++] = 255;
 		}
 	}
 	return { width, height, pixels };
 }
 
-/** GIF, WebP with an `ANIM` chunk, or APNG (`acTL` before the first `IDAT`). */
+/** GIF, WebP (`ANIM` chunk or `VP8X` animation bit), or APNG (`acTL` before `IDAT`). */
 function mayBeAnimated(bytes: Uint8Array): boolean {
-	const head = Buffer.from(bytes.subarray(0, 4096)).toString("latin1");
-	if (head.startsWith("GIF8")) return true;
-	if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") return head.includes("ANIM");
-	const idat = head.indexOf("IDAT");
-	return head.startsWith("\x89PNG") && head.indexOf("acTL") !== -1 && (idat === -1 || head.indexOf("acTL") < idat);
+	if (matchesAscii(bytes, 0, "GIF87a") || matchesAscii(bytes, 0, "GIF89a")) return true;
+	if (
+		bytes.length >= 8 &&
+		bytes[0] === 0x89 &&
+		bytes[1] === 0x50 &&
+		bytes[2] === 0x4e &&
+		bytes[3] === 0x47 &&
+		bytes[4] === 0x0d &&
+		bytes[5] === 0x0a &&
+		bytes[6] === 0x1a &&
+		bytes[7] === 0x0a
+	) {
+		let off = 8;
+		while (off + 12 <= bytes.length) {
+			const len = readUint32BE(bytes, off);
+			if (len > bytes.length - off - 12) return false;
+			if (matchesAscii(bytes, off + 4, "acTL")) return true;
+			if (matchesAscii(bytes, off + 4, "IDAT") || matchesAscii(bytes, off + 4, "IEND")) return false;
+			off += 12 + len;
+		}
+		return false;
+	}
+	if (matchesAscii(bytes, 0, "RIFF") && matchesAscii(bytes, 8, "WEBP")) {
+		let off = 12;
+		while (off + 8 <= bytes.length) {
+			const size = readUint32LE(bytes, off + 4);
+			const remaining = bytes.length - off - 8;
+			if (size > remaining) return false;
+			if (matchesAscii(bytes, off, "ANIM")) return true;
+			if (matchesAscii(bytes, off, "VP8X") && size >= 1 && (bytes[off + 8]! & 0x02) !== 0) return true;
+			const padded = size + (size & 1);
+			if (padded > remaining) return false;
+			off += 8 + padded;
+		}
+		return false;
+	}
+	return false;
 }
 
 /**
@@ -224,6 +271,41 @@ export async function inspectImageContent(bytes: Uint8Array): Promise<ImageConte
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * `input` scaled to fit a `side`×`side` square without distorting it, centered on
+ * transparency, as PNG (avatars and logos): a 300×100 banner becomes 64×21 in the
+ * middle of a 64×64 canvas.
+ *
+ * @throws when the image cannot be decoded.
+ */
+export async function squareImagePng(input: Uint8Array, side: number): Promise<Uint8Array> {
+	const { width, height } = await new Bun.Image(input).metadata();
+	const scale = side / Math.max(width, height);
+	const scaledWidth = Math.max(1, Math.min(side, Math.round(width * scale)));
+	const scaledHeight = Math.max(1, Math.min(side, Math.round(height * scale)));
+	const premultiplied = mayHaveAlpha(input) ? await premultipliedPng(input) : undefined;
+	const resized = await readRgba(new Bun.Image(premultiplied ?? input).resize(scaledWidth, scaledHeight));
+	if (!resized) throw new Error("squareImagePng: the resized image did not read back as RGB(A)");
+	if (premultiplied) unpremultiply(resized.pixels);
+	const canvas = new Uint8Array(side * side * 4);
+	const left = (side - resized.width) >> 1;
+	const top = (side - resized.height) >> 1;
+	const stride = resized.width * 4;
+	for (let y = 0; y < resized.height; y++) {
+		canvas.set(resized.pixels.subarray(y * stride, (y + 1) * stride), ((top + y) * side + left) * 4);
+	}
+	return encodeRawPng(canvas, side, side, 4);
+}
+
+/**
+ * The pixels of an encoded image (any format `Bun.Image` reads) fitted inside `maxSide` px, never enlarged,
+ * for callers that draw it themselves (the swipe deck's terminal cards). Rejects when the bytes do not
+ * decode; undefined for a pixel layout other than 8-bit RGB(A).
+ */
+export async function decodePixels(bytes: Uint8Array, maxSide: number): Promise<RgbaPixels | undefined> {
+	return readRgba(new Bun.Image(bytes).resize(maxSide, maxSide, { fit: "inside", withoutEnlargement: true }));
 }
 
 /**
@@ -292,9 +374,19 @@ function readJpegHeaderDimensions(buffer: Uint8Array): ImageHeaderDimensions | u
 	return undefined;
 }
 
-/** The size a PNG or JPEG header declares, without decoding the image; `undefined` for any other bytes. */
+function readWebpOrGifHeaderDimensions(buffer: Uint8Array): ImageHeaderDimensions | undefined {
+	const metadata = parseImageMetadata(buffer);
+	if (metadata?.mimeType !== "image/webp" && metadata?.mimeType !== "image/gif") return undefined;
+	const { width, height, mimeType } = metadata;
+	if (!width || !height) return undefined;
+	return { width, height, mimeType };
+}
+
+/** The size an image header declares, without decoding the image; `undefined` when unavailable. */
 export function readImageHeaderDimensions(buffer: Uint8Array): ImageHeaderDimensions | undefined {
-	return readPngHeaderDimensions(buffer) ?? readJpegHeaderDimensions(buffer);
+	if (buffer[0] === 0x89) return readPngHeaderDimensions(buffer);
+	if (buffer[0] === 0xff) return readJpegHeaderDimensions(buffer);
+	return readWebpOrGifHeaderDimensions(buffer);
 }
 
 /**

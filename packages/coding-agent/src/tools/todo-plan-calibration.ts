@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getAgentDir, isEnoent, logger } from "@oh-my-pi/pi-utils";
-import { TODO_PREDICTION_VERSION, type TodoPlanPrediction } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { TODO_PREDICTION_VERSION, type TodoPlanPrediction } from "./todo-schedule";
 import { isTodoPlanHistoryRecord, todoPlanCalibrationHistory, type TodoPlanHistoryRecord } from "./todo-plan-history";
 
 // Fail closed rather than silently changing the all-prior calibration population.

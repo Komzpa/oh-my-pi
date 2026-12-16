@@ -1,4 +1,4 @@
-import { todoWorkAttempts } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoWorkAttempts } from "../../src/tools/todo-schedule";
 /** Ordinary-routing regression coverage: completed rows without a real rework reason dispatch normally. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
@@ -9,10 +9,10 @@ import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TaskTool } from "@oh-my-pi/pi-coding-a
 import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import type { SingleResult, TaskParams } from "@oh-my-pi/pi-tui/tools/task";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { SingleResult, TaskParams } from "../../src/task/task-details";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import type { TodoSchedule } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoSchedule } from "../../src/tools/todo-schedule";
 const ROW = "Render the accepted cut";
 const OWNER = "RenderCut";
 const MODEL = "anthropic/claude-sonnet-4";
@@ -80,7 +80,7 @@ function createSession(initial: TodoPhase[]): { session: ToolSession; phases: ()
 	const session = {
 		cwd: "/tmp",
 		hasUI: false,
-		settings: Settings.isolated({ "async.enabled": false, "tools.approvalMode": "yolo" }),
+		settings: Settings.isolated({ "tools.approvalMode": "yolo" }),
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
 		eventBus: bus,

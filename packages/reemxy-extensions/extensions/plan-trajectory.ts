@@ -1,4 +1,4 @@
-import type { TodoEstimate, TodoScheduleInput, TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoEstimate, TodoScheduleInput, TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 export interface CriticAction {
 	id: string;

@@ -20,7 +20,7 @@ import {
 	todoMaterialInputsKey,
 	todoRowAfterWorker,
 	todoRowDeliveryKey,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import brief from "./row-audit.md" with { type: "text" };
 import { checkoutScopesFromResources } from "./checkout_scope";
 

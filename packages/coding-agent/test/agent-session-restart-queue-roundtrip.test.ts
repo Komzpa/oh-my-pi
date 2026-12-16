@@ -271,7 +271,7 @@ describe("AgentSession restart queue round trip", () => {
 			description: "Interruptible wait",
 			parameters: type({}),
 			interruptible: true,
-			concurrency: "exclusive",
+			effect: "write",
 			execute: async (_id, _args, signal) => {
 				executed++;
 				const aborted = Promise.withResolvers<never>();
@@ -1564,7 +1564,7 @@ describe("AgentSession restart queue round trip", () => {
 			description: "Wait for a test event",
 			parameters: type({}),
 			intent: "omit",
-			concurrency: "exclusive",
+			effect: "write",
 			interruptible: true,
 			execute: async (id, _params, signal) => {
 				runs.push(id);

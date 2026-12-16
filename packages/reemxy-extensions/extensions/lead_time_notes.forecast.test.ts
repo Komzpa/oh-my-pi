@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderCurrentSetForecast, renderPlanFactNote, planSlipMinutes, planChurnRows } from "./lead_time_notes";
-import { forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { forecastTodoPlan } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import type { DeadlineState } from "./deadlines";
 
 const now = Date.parse("2026-11-07T23:50:00Z");

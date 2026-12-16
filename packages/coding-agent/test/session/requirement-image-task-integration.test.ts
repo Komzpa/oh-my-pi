@@ -22,8 +22,9 @@ import {
 	type RequirementLedgerItem,
 } from "@oh-my-pi/pi-coding-agent/tools/requirements-ledger";
 import { USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import { tagImageAttachmentSource } from "@oh-my-pi/pi-tui/prompt/image-source";
-import { isTaskToolDetails, type TaskImage } from "@oh-my-pi/pi-tui/tools/task";
+import { tagImageAttachmentSource } from "../../src/utils/image-source";
+import { TaskTool } from "../../src/task";
+import { isTaskToolDetails, type TaskImage } from "../../src/task/task-details";
 import { __resetDirsFromEnvForTests, setAgentDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
@@ -214,6 +215,10 @@ async function dispatch(
 			},
 		],
 	});
+	const origTaskCreate = TaskTool.create;
+	vi.spyOn(TaskTool, "create").mockImplementation(toolSession =>
+		origTaskCreate.call(TaskTool, { ...toolSession, asyncJobManager: undefined }),
+	);
 	try {
 		const created = await createAgentSession({
 			cwd,
@@ -223,7 +228,6 @@ async function dispatch(
 			model: parent,
 			sessionManager: manager,
 			settings: Settings.isolated({
-				"async.enabled": false,
 				"compaction.enabled": false,
 				"retry.enabled": false,
 				"advisor.enabled": false,

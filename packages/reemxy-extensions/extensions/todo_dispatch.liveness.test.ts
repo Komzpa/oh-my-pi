@@ -42,7 +42,7 @@ import {
   formatPlanForecast,
   formatTaskForecast,
   forecastTodoPlan,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import todoDispatch, { decideGateCall, parseTodoOverride } from "./todo_dispatch";
 
 function branchMock(getBranch: () => unknown[]) {

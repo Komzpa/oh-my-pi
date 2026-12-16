@@ -1,15 +1,15 @@
-import { beforeAll, expect, it } from "bun:test";
-import { ToolExecutionComponent } from "@oh-my-pi/pi-tui/chat/tool-execution";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { expect, it } from "bun:test";
+import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
 import {
 	createRequirementCandidates,
 	evaluateRequirementDoneGate,
 	formatDoneGateRefusal,
 } from "../../src/tools/requirements-ledger";
-
-beforeAll(async () => {
-	await initTheme();
-});
+import "../../src/ui/styles/tools/todo";
+import { todoPresenter } from "../../src/ui/tools/todo";
+import { ToolCall } from "../../src/ui/transcript/tool-block";
+import { plainToolRows } from "../ui/tools/screens";
 
 it("keeps the R92 classify action visible in the collapsed Todo error card", async () => {
 	const requirements = createRequirementCandidates([], ["Handle the sweep"], "2026-10-24T00:00:00.000Z");
@@ -23,15 +23,16 @@ it("keeps the R92 classify action visible in the collapsed Todo error card", asy
 	expect(firstLine.length).toBeLessThanOrEqual(100);
 	expect(firstLine).toContain("R92");
 	expect(firstLine).toMatch(/classify/i);
-	const component = new ToolExecutionComponent(
-		"todo",
-		{ op: "done", task: "Close sweep" },
-		{ showImages: false, useBuiltInRenderer: true },
-		undefined,
-		{ requestRender() {}, requestComponentRender() {}, resetDisplay() {} },
-	);
-	component.updateResult({ content: [{ type: "text", text: refusal }], isError: true }, false);
-	const rendered = component.render(110).map(line => Bun.stripANSI(line));
+	const env = staticEnvironment(loadThemeSync("dark"));
+	const call = new ToolCall({
+		id: "todo-1",
+		name: "todo",
+		presenter: todoPresenter,
+		args: { op: "done", task: "Close sweep" },
+	});
+	call.setExecutionStarted();
+	call.updateResult({ content: [{ type: "text", text: refusal }], isError: true }, false);
+	const rendered = plainToolRows(call, env, 110);
 	expect(rendered.join("\n")).toContain(firstLine);
 	expect(rendered.every(line => Bun.stringWidth(line) <= 110)).toBe(true);
 });

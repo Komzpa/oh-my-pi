@@ -147,7 +147,7 @@ const read = new ReadTool(metadataSession);
 tools.push({ name: read.name, description: prompt.render(readDescription), parameters: read.parameters });
 tools.push({
 	name: "task",
-	description: prompt.render(taskDescription, { batchEnabled: true, asyncEnabled: true, defaultAgent: "task" }),
+	description: prompt.render(taskDescription, { batchEnabled: true, defaultAgent: "task" }),
 	parameters: getTaskSchema({ isolationEnabled: false, batchEnabled: true, effortEnabled: true }),
 });
 for (const [tool, description] of [

@@ -2,15 +2,18 @@ import { beforeAll, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
-import type { HtmlFormData } from "@oh-my-pi/pi-tui/html-form/data";
+import type { HtmlFormData } from "../../src/tools/html-form/data";
+import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
 import { Settings } from "../../src/config/settings";
 import { SessionManager } from "../../src/session/session-manager";
 import type { ToolSession } from "../../src/tools";
 import { AskTool } from "../../src/tools/ask";
-import { askToolRenderer } from "@oh-my-pi/pi-tui/tools/ask";
-import { initTheme, theme } from "@oh-my-pi/pi-tui/theme";
+import "../../src/ui/styles/tools/ask";
+import { askPresenter } from "../../src/ui/tools/ask";
+import { ToolCall } from "../../src/ui/transcript/tool-block";
+import { plainToolRows } from "../ui/tools/screens";
 
 function session(overrides: Partial<ToolSession> = {}): ToolSession {
 	return {
@@ -28,10 +31,6 @@ const html =
 	'<form><fieldset><legend>Which database?</legend><label><input type="radio" name="choice" value="sqlite" checked>SQLite</label><label><input type="radio" name="choice" value="pg">Postgres</label></fieldset></form>';
 
 describe("pending Ask", () => {
-	beforeAll(async () => {
-		await initTheme(false);
-	});
-
 	it("returns a pending identity without opening modal UI or producing consent", async () => {
 		const unresolved = Promise.withResolvers<undefined>();
 		const select = vi.fn(() => unresolved.promise);
@@ -122,8 +121,12 @@ describe("pending Ask", () => {
 			abort: vi.fn(),
 		} as unknown as AgentToolContext);
 		const restored = JSON.parse(JSON.stringify(result));
-		const rendered = askToolRenderer.renderResult(restored, { expanded: true, isPartial: false }, theme);
-		const text = stripVTControlCharacters(rendered.render(100).join("\n"));
+		const env = staticEnvironment(loadThemeSync("dark"));
+		const call = new ToolCall({ id: "ask-1", name: "ask", presenter: askPresenter });
+		call.setExecutionStarted();
+		call.setExpanded(true);
+		call.updateResult(restored, false);
+		const text = plainToolRows(call, env, 100).join("\n");
 		expect(text).toContain("Which database?");
 		expect(text).toContain("SQLite");
 		expect(text).not.toContain("User answers");

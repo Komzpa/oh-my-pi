@@ -17,15 +17,15 @@ import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { getLatestTodoPhasesFromEntries, USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools";
-import type { SingleResult, TaskParams } from "@oh-my-pi/pi-tui/tools/task";
+import type { SingleResult, TaskParams } from "../../src/task/task-details";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { attachIrcWakeTurnMonitor } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { createAssistantMessage } from "../helpers/agent-session-setup";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { createSessionDefaults } from "../helpers/session-defaults";
-import { classifyTodoDisplayRow } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import type { TodoPersistedEdit, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import { classifyTodoDisplayRow } from "../../src/tools/todo-schedule";
+import type { TodoPersistedEdit, TodoPhase } from "../../src/tools/details/todo";
 
 const ROW = "Render r7 with working zoompan and remastered mix";
 const OTHER_ROW = "Creative owner accepts or rejects r7 cut";
@@ -66,7 +66,7 @@ function createSession(manager: AsyncJobManager, phases: TodoPhase[], edits: Tod
 	const session = {
 		cwd: "/tmp",
 		hasUI: false,
-		settings: Settings.isolated({ "async.enabled": true }),
+		settings: Settings.isolated(),
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
 		asyncJobManager: manager,

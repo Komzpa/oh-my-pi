@@ -1,6 +1,6 @@
 // @ts-nocheck -- copied Reemxy extension runtime is covered by package behavior tests.
 import { expect, test } from "bun:test";
-import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { autoGoalDeadlineState, decideTodoDispatch } from "./todo_dispatch";
 import { readGoalDeadline, rehydrateDeadlineState, STATE_ENTRY } from "./deadlines";
 import { renderDeadlineReminder, renderDeadlineUi, renderPresence } from "./goal_deadlines";

@@ -1,5 +1,5 @@
 /**
- * @-import expansion for context files (AGENTS.md / CLAUDE.md / GEMINI.md / …).
+ * @-import expansion for context files (AGENTS.md / CLAUDE.md / …).
  *
  * Other coding agents (Claude Code, Goose, Cline, …) treat `@path/to/file`
  * references inside their markdown memory files as inline includes. omp
@@ -68,6 +68,16 @@ export interface ExpandAtImportsOptions {
 	loadedFiles?: Map<string, string>;
 	/** Override the home directory used to resolve `~/...` (default: `os.homedir()`). */
 	home?: string;
+	/** Read imported files through a caller-owned discovery cache. */
+	readFile?: (filePath: string) => Promise<string | null>;
+}
+
+interface Expansion {
+	maxDepth: number;
+	home: string;
+	readFile: (filePath: string) => Promise<string | null>;
+	remaining: number;
+	loadedFiles?: Map<string, string>;
 }
 
 const importRoot = new AsyncLocalStorage<string>();
@@ -88,26 +98,24 @@ export async function expandAtImports(
 	filePath: string,
 	options: ExpandAtImportsOptions = {},
 ): Promise<string> {
-	const maxDepth = options.maxDepth ?? MAX_AT_IMPORT_DEPTH;
-	const home = options.home ?? os.homedir();
-	const absoluteSource = path.resolve(filePath);
-	const chain: string[] = [absoluteSource];
-	const budget = { remaining: MAX_AT_IMPORT_EXPANSIONS };
-	const loadedFiles = options.loadedFiles;
-	return await expand(content, path.dirname(absoluteSource), 0, maxDepth, home, chain, budget, loadedFiles);
+	const source = path.resolve(filePath);
+	const expansion: Expansion = {
+		maxDepth: options.maxDepth ?? MAX_AT_IMPORT_DEPTH,
+		home: options.home ?? os.homedir(),
+		readFile: options.readFile ?? readFile,
+		remaining: MAX_AT_IMPORT_EXPANSIONS,
+		loadedFiles: options.loadedFiles,
+	};
+	return await expand(content, path.dirname(source), [source], expansion);
 }
 
 async function expand(
 	content: string,
 	baseDir: string,
-	depth: number,
-	maxDepth: number,
-	home: string,
 	chain: readonly string[],
-	budget: { remaining: number },
-	loadedFiles?: Map<string, string>,
+	expansion: Expansion,
 ): Promise<string> {
-	if (depth >= maxDepth) return content;
+	if (chain.length - 1 >= expansion.maxDepth) return content;
 
 	const segments = splitMarkdownSegments(content);
 	const out: string[] = [];
@@ -116,7 +124,7 @@ async function expand(
 			out.push(segment.text);
 			continue;
 		}
-		out.push(await expandTextSegment(segment.text, baseDir, depth, maxDepth, home, chain, budget, loadedFiles));
+		out.push(await expandTextSegment(segment.text, baseDir, chain, expansion));
 	}
 	return out.join("");
 }
@@ -124,16 +132,12 @@ async function expand(
 async function expandTextSegment(
 	text: string,
 	baseDir: string,
-	depth: number,
-	maxDepth: number,
-	home: string,
 	chain: readonly string[],
-	budget: { remaining: number },
-	loadedFiles?: Map<string, string>,
+	expansion: Expansion,
 ): Promise<string> {
 	const lines = text.split("\n");
 	for (let i = 0; i < lines.length; i++) {
-		lines[i] = await expandLine(lines[i], baseDir, depth, maxDepth, home, chain, budget, loadedFiles);
+		lines[i] = await expandLine(lines[i], baseDir, chain, expansion);
 	}
 	return lines.join("\n");
 }
@@ -141,12 +145,8 @@ async function expandTextSegment(
 async function expandLine(
 	line: string,
 	baseDir: string,
-	depth: number,
-	maxDepth: number,
-	home: string,
 	chain: readonly string[],
-	budget: { remaining: number },
-	loadedFiles?: Map<string, string>,
+	expansion: Expansion,
 ): Promise<string> {
 	if (!line.includes("@")) return line;
 
@@ -174,7 +174,7 @@ async function expandLine(
 	let cursor = 0;
 	for (const m of matches) {
 		parts.push(line.slice(cursor, m.start));
-		const expanded = await resolveAndExpand(m.importPath, baseDir, depth, maxDepth, home, chain, budget, loadedFiles);
+		const expanded = await resolveAndExpand(m.importPath, baseDir, chain, expansion);
 		parts.push(expanded ?? line.slice(m.start, m.end));
 		cursor = m.end;
 	}
@@ -185,18 +185,14 @@ async function expandLine(
 async function resolveAndExpand(
 	importPath: string,
 	baseDir: string,
-	depth: number,
-	maxDepth: number,
-	home: string,
 	chain: readonly string[],
-	budget: { remaining: number },
-	loadedFiles?: Map<string, string>,
+	expansion: Expansion,
 ): Promise<string | null> {
-	if (budget.remaining <= 0) {
-		logger.debug("@-import: expansion budget exhausted", { remaining: budget.remaining });
+	if (expansion.remaining <= 0) {
+		logger.debug("@-import: expansion budget exhausted", { remaining: expansion.remaining });
 		return null;
 	}
-	const resolved = resolveImportPath(importPath, baseDir, home);
+	const resolved = resolveImportPath(importPath, baseDir, expansion.home);
 	const root = importRoot.getStore();
 	if (root) {
 		try {
@@ -212,24 +208,15 @@ async function resolveAndExpand(
 		return null;
 	}
 
-	const content = await readFile(resolved);
+	const content = await expansion.readFile(resolved);
 	if (content === null) {
 		logger.debug("@-import: file not found", { path: resolved });
 		return null;
 	}
 
-	loadedFiles?.set(resolved, content);
-	budget.remaining--;
-	return await expand(
-		content,
-		path.dirname(resolved),
-		depth + 1,
-		maxDepth,
-		home,
-		[...chain, resolved],
-		budget,
-		loadedFiles,
-	);
+	expansion.loadedFiles?.set(resolved, content);
+	expansion.remaining--;
+	return await expand(content, path.dirname(resolved), [...chain, resolved], expansion);
 }
 
 function resolveImportPath(importPath: string, baseDir: string, home: string): string {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseDeliveryVerdict } from "./delivery_critic";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { todoRowDeliveryKey } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoRowDeliveryKey } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { checkRowAudits, settleRowAuditVerdict } from "./row_audit";
 const blocker = { kind: "product_regression", severity: "blocker" as const, evidence: "Save loses the last record" };
 

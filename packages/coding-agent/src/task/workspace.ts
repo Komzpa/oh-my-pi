@@ -2,13 +2,13 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
-import type { TaskWorkspace, VerifiedTaskWorkspace } from "@oh-my-pi/pi-tui/tools/task";
+import type { TaskWorkspace, VerifiedTaskWorkspace } from "./task-details";
 import type { SessionManager } from "../session/session-manager";
 import { ensureIsolation, getRepoRoot } from "./worktree";
 import { nativeWorkspace, type IsolationWorkspace, type OpenWorkspace } from "./isolation-runner";
 import workspaceTemplate from "./workspace.md" with { type: "text" };
 
-export type { TaskWorkspace, VerifiedTaskWorkspace } from "@oh-my-pi/pi-tui/tools/task";
+export type { TaskWorkspace, VerifiedTaskWorkspace } from "./task-details";
 
 const preparedIsolations = new Map<string, IsolationWorkspace>();
 

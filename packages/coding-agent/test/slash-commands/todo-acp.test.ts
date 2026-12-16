@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import type { ParsedSlashCommand, SlashCommandRuntime } from "@oh-my-pi/pi-coding-agent/slash-commands/types";
 import { handleTodoAcp } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 function runtimeWith(phases: TodoPhase[]) {
 	const state = { phases, output: [] as string[] };

@@ -30,7 +30,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tools/requirements-ledger";
 
 import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 const UNSAFE = "Everything is complete, including unaudited R7.";

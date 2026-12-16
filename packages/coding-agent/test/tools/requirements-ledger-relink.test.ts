@@ -24,7 +24,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tools/requirements-ledger";
 import type { RequirementLedgerItem, RequirementVerdict } from "@oh-my-pi/pi-coding-agent/tools/requirements-ledger";
 import { TodoTool, observeLatestTodoPhases } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import { classifyTodoSchema } from "../../src/tools/todo-classify-schema";
 
 const AT = "2026-10-12T09:00:00.000Z";

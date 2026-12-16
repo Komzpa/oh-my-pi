@@ -7,7 +7,7 @@ import { readGoalDeadline as nativeReadGoalDeadline } from "@oh-my-pi/pi-coding-
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { sessionContextEntryMetadata, type SessionContextEntryMetadata } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import goalDeadlines from "./goal_deadlines";
 import todoDispatch from "./todo_dispatch";
 import * as deadlines from "./deadlines";

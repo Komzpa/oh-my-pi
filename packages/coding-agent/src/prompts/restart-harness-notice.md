@@ -1,1 +1,1 @@
-Harness (not Darafei): {{{content}}}
+Harness (not Darafei): {{content}}

@@ -5,16 +5,17 @@ import * as path from "node:path";
 import * as dirs from "@oh-my-pi/pi-utils";
 import { readModelBlacklist } from "../src/model-blacklist";
 import { registerCustomApi, unregisterCustomApis } from "../src/api-registry";
-import { __providerInFlightForTesting, stream, streamSimple } from "../src/stream";
+import { __providerInFlightForTesting, configureProviderSlotBroker, stream, streamSimple } from "../src/stream";
 import type { Api, AssistantMessage, Context, Model } from "../src/types";
 import { transportFetch } from "../src/utils/transport-fetch";
 import { AssistantMessageEventStream } from "../src/utils/event-stream";
+import { testModel } from "./helpers/uai7";
 
 const api = "blacklist-test" as Api;
 const source = "model-blacklist-test";
 const context: Context = { systemPrompt: [], messages: [] };
-const banned: Model<Api> = { provider: "canary.provider", id: "convicted", name: "Canary", api } as Model<Api>;
-const allowed: Model<Api> = { ...banned, id: "convicted-small" };
+const banned: Model<Api> = testModel({ provider: "canary.provider", id: "convicted", name: "Canary", api });
+const allowed: Model<Api> = testModel({ provider: "canary.provider", id: "convicted-small", name: "Canary", api });
 
 function message(model: Model<Api>): AssistantMessage {
 	return {
@@ -40,10 +41,12 @@ describe("owner model blacklist at dispatch", () => {
 	let dir: string;
 	let calls: string[];
 	let rootSpy: { mockRestore(): void };
+	let previousBroker: ReturnType<typeof __providerInFlightForTesting.getBroker>;
 	beforeEach(() => {
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-blacklist-"));
 		rootSpy = spyOn(dirs, "getBaseConfigRoot").mockReturnValue(dir);
-		__providerInFlightForTesting.setRoot(path.join(dir, "permits"));
+		previousBroker = __providerInFlightForTesting.getBroker();
+		configureProviderSlotBroker(undefined);
 		calls = [];
 		registerCustomApi(
 			api,
@@ -58,8 +61,7 @@ describe("owner model blacklist at dispatch", () => {
 	});
 	afterEach(() => {
 		unregisterCustomApis(source);
-		__providerInFlightForTesting.setRoot(undefined);
-		__providerInFlightForTesting.setLockCreatedObserver(undefined);
+		configureProviderSlotBroker(previousBroker);
 		rootSpy.mockRestore();
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
@@ -121,8 +123,11 @@ describe("owner model blacklist at dispatch", () => {
 
 	for (const dispatch of [stream, streamSimple]) {
 		test(`${dispatch.name} rechecks a ban written while acquiring a permit`, async () => {
-			__providerInFlightForTesting.setLockCreatedObserver(async () => {
-				ban();
+			configureProviderSlotBroker({
+				async acquire() {
+					ban();
+					return () => {};
+				},
 			});
 			const result = dispatch(banned, context, { maxInFlightRequests: { "canary.provider": 1 } });
 			await expect(result.result()).rejects.toThrow("blacklisted");

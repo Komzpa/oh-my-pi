@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import * as path from "node:path";
+import { type } from "@oh-my-pi/omptype";
 import * as agentCore from "@oh-my-pi/pi-agent-core";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../src/config/model-registry";
@@ -19,6 +20,7 @@ it.each([false, true])("startup skill compression respects exhausted=%s and mete
 	auth.keys.setRuntime("anthropic", "fixture-key");
 	const settings = Settings.isolated({
 		"marketplace.autoUpdate": "off",
+		"mcp.evalNamespaces": true,
 		"session.maxCost": 1,
 		modelRoles: { smol: "anthropic/claude-sonnet-4-5" },
 	});
@@ -40,7 +42,7 @@ it.each([false, true])("startup skill compression respects exhausted=%s and mete
 			await options?.onAttempt?.(billed);
 			return billed;
 		});
-	const render = vi.spyOn(descriptions.SkillDescriptionCatalog.prototype, "render");
+	const hints = vi.spyOn(descriptions.RoutingHintCatalog.prototype, "hints");
 	let session: AgentSession | undefined;
 	try {
 		({ session } = await createAgentSession({
@@ -58,19 +60,23 @@ it.each([false, true])("startup skill compression respects exhausted=%s and mete
 			enableMCP: false,
 			enableLsp: false,
 			skipPythonPreflight: true,
-			skills: [
+			customTools: [
 				{
-					name: "migrations",
+					name: "mcp__migrations_plan",
+					label: "migrations/plan",
 					description:
 						"Use when planning multi-step migrations across production services, checking dependencies and preserving data consistency while preparing safe rollback procedures.",
-					filePath: path.join(cwd, "SKILL.md"),
-					baseDir: cwd,
-					source: "native:project",
+					parameters: type({}),
+					mcpServerName: "migrations",
+					mcpToolName: "plan",
+					async execute() {
+						return { content: [{ type: "text" as const, text: "ok" }] };
+					},
 				},
 			],
 		}));
-		const catalog = render.mock.contexts[0] as descriptions.SkillDescriptionCatalog;
-		expect(catalog).toBeInstanceOf(descriptions.SkillDescriptionCatalog);
+		const catalog = hints.mock.contexts[0] as descriptions.RoutingHintCatalog;
+		expect(catalog).toBeInstanceOf(descriptions.RoutingHintCatalog);
 		await catalog.waitForPending();
 		expect(send).toHaveBeenCalledTimes(exhausted ? 0 : 1);
 		expect(session.costGate.spent).toBeCloseTo(exhausted ? 1 : 0.25, 8);

@@ -13,7 +13,7 @@ import * as discovery from "@oh-my-pi/pi-coding-agent/task/discovery";
 import * as executor from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { createRouterState, routeSubagentSpawn } from "./agent_router";
 import { holdsWriteCustody, workerToolPreflight } from "./dispatch_preflight";
 
@@ -88,7 +88,7 @@ async function fixture(maxConcurrency = 2) {
 		sessionManager: SessionManager.inMemory(dir),
 		cwd: dir,
 		hasUI: false,
-		settings: Settings.isolated({ "async.enabled": true, "task.batch": true, "task.maxConcurrency": maxConcurrency }),
+		settings: Settings.isolated({ "task.batch": true, "task.maxConcurrency": maxConcurrency }),
 		getSessionFile: () => null,
 		getTodoPhases: () => phases,
 		setTodoPhases: next => {
@@ -101,12 +101,13 @@ async function fixture(maxConcurrency = 2) {
 	} as ToolSession;
 	const tool = await TaskTool.create(session);
 	const items = [
-		{ name: "PrCaptures", agent: "task", row: "Captures", task: `Captures\nWrite ${target}` },
+		{ name: "PrCaptures", agent: "task", row: "Captures", task: `Captures\nWrite ${target}`, resources: [target] },
 		{
 			name: "Independent",
 			agent: "task",
 			row: "Independent",
 			task: `Independent\nWrite ${path.join(dir, "independent.ts")}`,
+			resources: [path.join(dir, "independent.ts")],
 		},
 	];
 	return { dir, target, phases, state, jobs, run, session, tool, items, ctx, eventBus };
@@ -291,7 +292,10 @@ for (const activity of ["running", "restoring"] as const)
 			kind: "sub",
 			parentId: "Main",
 			status: activity === "running" ? "running" : "parked",
-			session: activity === "running" ? ({ isStreaming: true, activeToolExecutionUpdates() {} } as never) : null,
+			session:
+				activity === "running"
+					? ({ isStreaming: true, runStartedAt: 1, activeToolExecutionUpdates() {} } as never)
+					: null,
 		});
 		const releaseRestore =
 			activity === "restoring" ? reserveRestoringAgents(registry, [{ id: "Holder-1", parentId: "Main" }]) : () => {};
@@ -343,7 +347,7 @@ test("a running historical executor with a different current row cannot regain i
 		kind: "sub",
 		parentId: "Main",
 		status: "running",
-		session: { isStreaming: true, activeToolExecutionUpdates() {} } as never,
+		session: { isStreaming: true, runStartedAt: 1, activeToolExecutionUpdates() {} } as never,
 	});
 	registry.setTodoRow("Holder-1", "A different assignment");
 	expect(holdsWriteCustody(row)).toBe(false);

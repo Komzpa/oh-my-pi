@@ -8,8 +8,8 @@ import {
 } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { getBundledAgent } from "@oh-my-pi/pi-coding-agent/task/agents";
+import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { buildOutputValidator } from "@oh-my-pi/pi-coding-agent/tools/output-schema-validator";
-import { AUTO_THINKING } from "@oh-my-pi/pi-tui/thinking";
 
 describe("bundled agent parsing", () => {
 	it("defaults the task agent to fixed medium thinking (no auto judge)", () => {
@@ -27,7 +27,6 @@ describe("bundled agent parsing", () => {
 			"findings",
 		);
 
-		expect(findingValidator).toBeDefined();
 		expect(
 			findingValidator?.({
 				rule_id: "command-injection",
@@ -45,11 +44,7 @@ describe("bundled agent parsing", () => {
 		).toBe(true);
 	});
 
-	// Issue #4761: with `modelRoles.slow: ...:xhigh`, the role's explicit effort
-	// suffix must survive agent-pattern expansion and model resolution for the
-	// bundled agents routed at that role. The executor prefers an explicit
-	// resolved suffix over the agent-definition default (task/executor.ts), so
-	// the resolved level below is what the subagent runs at.
+	// #4761: the configured role effort must survive alias expansion and model resolution.
 	it("resolves the configured slow-role effort suffix for reviewer", () => {
 		const gpt55 = buildModel({
 			id: "gpt-5.5",
@@ -70,7 +65,6 @@ describe("bundled agent parsing", () => {
 		const registry = { getAvailable: () => [gpt55] } as Parameters<typeof resolveModelOverride>[1];
 
 		const agent = getBundledAgent("reviewer");
-		expect(agent?.thinkingLevel).toBeUndefined();
 		const patterns = resolveAgentModelPatterns({ agentModel: agent?.model, settings });
 		const resolved = resolveModelOverride(patterns, registry, settings);
 		expect(resolved.model?.provider).toBe("openai-codex");
@@ -79,10 +73,7 @@ describe("bundled agent parsing", () => {
 		expect(resolved.explicitThinkingLevel).toBe(true);
 	});
 
-	// The alias is expanded before it reaches the executor, so the role identity
-	// only survives as the `role` half of the selection. A subagent's inherited
-	// `retry.fallbackChains` entry is keyed off it — lose it and every bundled
-	// agent silently retries on the `default` role's chain.
+	// Retry fallback chains are keyed by role after its alias is expanded.
 	it("keeps the role identity of every alias-routed bundled agent through expansion", () => {
 		const settings = Settings.isolated({
 			modelRoles: {

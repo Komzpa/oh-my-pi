@@ -8,7 +8,7 @@ import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensio
 import { buildSessionContext } from "@oh-my-pi/pi-coding-agent/session/session-context";
 import { normalizeCustomMessagePayload } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 // Measured from the original extension at this revision after fixing estimate.updatedAt in these 48 snapshots.
 // Remeasure with DISPATCH_VOLUME_MEASURE_BASELINE=1 after any scenario change; never estimate or rescale this count.

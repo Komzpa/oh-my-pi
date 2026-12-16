@@ -1,6 +1,6 @@
 import * as todo from "../src/tools/todo";
 import type { ToolSession } from "../src/sdk";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 import { Settings } from "../src/config/settings";
 import { expect, test } from "bun:test";
 import {

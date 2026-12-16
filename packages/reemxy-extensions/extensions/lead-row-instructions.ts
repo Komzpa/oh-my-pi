@@ -9,7 +9,7 @@ import {
 	type TodoDisplayContext,
 	type TodoPlanForecast,
 	type TodoScheduleInput,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { prompt } from "@oh-my-pi/pi-utils";
 import notices from "./gate-notices.md" with { type: "text" };
 

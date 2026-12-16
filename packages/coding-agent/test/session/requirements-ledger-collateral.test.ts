@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { $ } from "bun";
 import { describe, expect, it, spyOn } from "bun:test";
 import { Settings } from "../../src/config/settings";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import type { ToolSession } from "../../src/tools";
 import { SessionManager } from "../../src/session/session-manager";
 import {

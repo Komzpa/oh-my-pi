@@ -1,7 +1,7 @@
 import type { ReviewPageAnswer } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { openPath } from "@oh-my-pi/pi-coding-agent/utils/open";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 export type ReviewPageOpener = (url: string) => void;
 export type ReviewPageStatus = (url: string, row?: string) => Promise<number>;

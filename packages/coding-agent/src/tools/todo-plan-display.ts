@@ -1,6 +1,6 @@
 import { isRecord } from "@oh-my-pi/pi-utils";
-import type { TodoDisplayRequirement } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import type { TodoArchiveSummary, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoDisplayRequirement } from "./todo-schedule";
+import type { TodoArchiveSummary, TodoPhase } from "./details/todo";
 import { readTodoArchiveState } from "./todo";
 import { type BranchSource, isTodoSelectionEntryMetadata, selectLatestBranchEntry } from "../session/branch-selection";
 import type { SessionEntry } from "../session/session-entries";

@@ -16,7 +16,7 @@ import {
   formatTaskForecast,
   forecastTodoPlan,
   type TodoScheduleInput,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import todoDispatch, { checkoutLockOwnerFromMessage, decideTodoDispatch, isDistantWaitReason, todoOverrunBudgetMs, type DispatchInput } from "./todo_dispatch";
 
 function branchMock(getBranch: () => unknown[]) {

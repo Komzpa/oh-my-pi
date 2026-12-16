@@ -120,6 +120,7 @@ describe("ask lead gate", () => {
 		const { tool, sessionManager } = setup();
 		const job = {
 			type: "task",
+			generation: 0,
 			status: "completed",
 			latestDetails: { progress: [{ id: "worker", agent: "shadow-profile", status: "completed" }] },
 			id: "worker",

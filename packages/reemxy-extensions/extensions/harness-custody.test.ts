@@ -3,12 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { admitAssignedResources } from "./agent_router";
-import { todoArtifactGitBinding } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoArtifactGitBinding } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { workerToolPreflight } from "./dispatch_preflight";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import type { BeforeSubagentSpawnEvent } from "@oh-my-pi/pi-coding-agent";
 
 afterEach(() => vi.restoreAllMocks());

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import fixture from "./fixtures/plan-critic-dc.json";
 import {
 	analyzeTrajectory,

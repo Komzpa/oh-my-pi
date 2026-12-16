@@ -27,14 +27,16 @@ test("checkpoint resume restores its original message count without decoding 300
 	const todoRead = spyOn(manager, "getBranch").mockReturnValue([]);
 	let obsoleteReads = 0;
 	const original = SessionEntryIndex.prototype.get;
-	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(
-		function (this: SessionEntryIndex, id, retain) {
-			read.mockClear();
-			const entry = original.call(this, id, retain);
-			if (entry?.type === "custom_message" && entry.customType === "unrelated") obsoleteReads++;
-			return entry;
-		},
-	);
+	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(function (
+		this: SessionEntryIndex,
+		id,
+		retain,
+	) {
+		read.mockClear();
+		const entry = original.call(this, id, retain);
+		if (entry?.type === "custom_message" && entry.customType === "unrelated") obsoleteReads++;
+		return entry;
+	});
 	const auth = createInMemoryAuthStorage();
 	const session = new AgentSession({
 		agent: new Agent({
