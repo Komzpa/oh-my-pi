@@ -1,5 +1,5 @@
 Persistent bash 5.3.
-cwd will reset after each turn, don't rely on cd{{#if hasPty}}; `pty` = interactive{{/if}}.
+Each call starts in the session cwd with `set -e` off; use `cwd`, not `cd`{{#if hasPty}}; `pty` = interactive{{/if}}.
 {{#if hasLaunch}}
 Service calls accept materialized `async: false` and `timeout: 0` placeholders silently. An explicit `async: true` or nonzero `timeout` with `name` is ignored with a notice; use `ready.timeout` for readiness.
 {{/if}}
