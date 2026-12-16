@@ -2,7 +2,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { TodoSchedule, TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoSchedule, TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import planCritic, {
 	actionObserved,
 	chiefCriticFixes,

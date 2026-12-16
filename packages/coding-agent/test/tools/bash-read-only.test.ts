@@ -71,10 +71,7 @@ describe("isReadOnlyBashCommand", () => {
 });
 
 function approvalOf(command: string, shell = "/bin/bash") {
-	const settings = Settings.isolated({
-		"async.enabled": false,
-		"bash.autoBackground.enabled": false,
-	});
+	const settings = Settings.isolated();
 	spyOn(settings, "getShellConfig").mockReturnValue({ shell, args: ["-c"], env: {}, prefix: undefined });
 	const tool = new BashTool({ settings } as unknown as ConstructorParameters<typeof BashTool>[0]);
 	if (typeof tool.approval !== "function") throw new Error("Bash approval must be dynamic");

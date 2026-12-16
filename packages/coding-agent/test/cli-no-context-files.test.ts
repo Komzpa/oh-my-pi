@@ -23,14 +23,9 @@ const EXTRA_CLAUDE_MARKER = "extra-claude-marker-6a07";
 const NESTED_DIR = "nested-context-dir-4d8e";
 // A nested AGENTS.md is not inlined; the prompt lists its path for the agent to read.
 const NESTED_LISTING = `${NESTED_DIR}/AGENTS.md`;
-const MARKERS = [
-	PRIMARY_MARKER,
-	EXTRA_ROOT_MARKER,
-	IMPORTED_MARKER,
-	USER_AGENTS_MARKER,
-	EXTRA_CLAUDE_MARKER,
-	NESTED_LISTING,
-];
+// Every AGENTS.md-derived marker; the CLAUDE.md under an additional root is the only one subagents rediscover.
+const AGENTS_MARKERS = [PRIMARY_MARKER, EXTRA_ROOT_MARKER, IMPORTED_MARKER, USER_AGENTS_MARKER];
+const MARKERS = [...AGENTS_MARKERS, EXTRA_CLAUDE_MARKER, NESTED_LISTING];
 const ENV_KEYS = ["PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"] as const;
 
 describe("--no-context-files", () => {
@@ -41,7 +36,7 @@ describe("--no-context-files", () => {
 	const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 
 	beforeAll(async () => {
-		tempDir = await TempDir.create("@cli-no-context-files-");
+		tempDir = await TempDir.create("cli-no-context-files-");
 		// User-level discovery reads the process-global agent dir and home: point both at the
 		// fixture so neither run picks up the developer's own config.
 		setAgentDir(tempDir.join("home/.omp/agent"));
@@ -83,7 +78,6 @@ describe("--no-context-files", () => {
 		}
 		const settings = Settings.isolated({
 			...(agentsMd ? { "task.agentsMd": agentsMd } : {}),
-			"async.enabled": false,
 			"task.isolation.enabled": false,
 			"task.enableLsp": false,
 			"advisor.enabled": false,
@@ -91,15 +85,8 @@ describe("--no-context-files", () => {
 			"retry.enabled": false,
 			includeWorkspaceTree: true,
 		});
-		const args = parseArgs([
-			"--cwd",
-			tempDir.join("project"),
-			"--add-dir",
-			tempDir.join("extra"),
-			"--add-dir",
-			tempDir.join("extra-claude"),
-			...flags,
-		]);
+		const dirs = ["--cwd", "project", "--add-dir", "extra", "--add-dir", "extra-claude"];
+		const args = parseArgs([...dirs.map(arg => (arg.startsWith("--") ? arg : tempDir.join(arg))), ...flags]);
 		const options = await buildSessionOptions(args, [], SessionManager.inMemory(args.cwd), modelRegistry, settings);
 		const { session } = await sdkModule.createAgentSession({
 			...options,
@@ -128,7 +115,7 @@ describe("--no-context-files", () => {
 		const createSpy = spyOn(sdkModule, "createAgentSession").mockImplementation(async childOptions => {
 			const created = await createChild(childOptions);
 			try {
-				if (childOptions?.projectAgentsMd) await created.session.refreshBaseSystemPrompt();
+				if (childOptions?.projectAgentsMd) await created.session.proposeHeadRefresh();
 				childPrompt = created.session.systemPrompt.join("\n");
 			} finally {
 				await created.session.dispose();
@@ -142,6 +129,12 @@ describe("--no-context-files", () => {
 				task: "Report.",
 				solutionSpace: "one fix: probe only",
 			});
+			const manager = session.asyncJobManager;
+			const job = manager?.getAllJobs().find(row => row.type === "task");
+			if (!manager || !job) throw new Error("ContextProbe was not scheduled");
+			// Capturing the prompt deliberately fails the job; no parent turn should handle that failure.
+			manager.acknowledgeDeliveries([job.id]);
+			await job.promise;
 		} finally {
 			createSpy.mockRestore();
 			promptSpy.mockRestore();
@@ -160,9 +153,7 @@ describe("--no-context-files", () => {
 			expect(ambient.getToolByName("task")?.description).toContain("Workers have NO AGENTS.md");
 			const childPrompt = await subagentPrompt(ambient);
 			expect(childPrompt).toContain(EXTRA_CLAUDE_MARKER);
-			for (const marker of [PRIMARY_MARKER, EXTRA_ROOT_MARKER, IMPORTED_MARKER, USER_AGENTS_MARKER]) {
-				expect(childPrompt).not.toContain(marker);
-			}
+			for (const marker of AGENTS_MARKERS) expect(childPrompt).not.toContain(marker);
 		} finally {
 			await ambient.dispose();
 		}
@@ -170,7 +161,7 @@ describe("--no-context-files", () => {
 		const session = await createSession(["--no-context-files"]);
 		try {
 			for (const marker of MARKERS) expect(session.systemPrompt.join("\n")).not.toContain(marker);
-			await session.refreshBaseSystemPrompt();
+			await session.proposeHeadRefresh();
 			for (const marker of MARKERS) expect(session.systemPrompt.join("\n")).not.toContain(marker);
 			const childPrompt = await subagentPrompt(session);
 			for (const marker of MARKERS) expect(childPrompt).not.toContain(marker);

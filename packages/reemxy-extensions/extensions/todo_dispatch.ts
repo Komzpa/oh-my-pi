@@ -1,7 +1,7 @@
 // @ts-nocheck -- copied Reemxy extension runtime is covered by package behavior tests.
 import { gateSwitchedOff } from "./dispatch-off-switch";
 import { auditLineage, checkableAuditFinding, reconcileSupersededAudit, withoutSupersededAudits } from "./audit-supersession";
-import type { TodoAuditOrigin } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoAuditOrigin } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import dispatchIgnoredInstructions from "./dispatch-ignored.md" with { type: "text" };
 import { JournalCursor } from "@oh-my-pi/pi-coding-agent/session/journal-cursor";
 import planCritic from "./plan_critic";
@@ -16,9 +16,9 @@ import { buildSessionContext } from "@oh-my-pi/pi-coding-agent/session/session-c
 import { isHarnessNotice } from "@oh-my-pi/pi-coding-agent/session/harness-notices";
 import { selectBranchEntries, selectBranchNewestFirst, selectLatestBranchEntry, type BranchSource } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
 import { prompt } from "@oh-my-pi/pi-utils";
-import { truncateMiddleToWidth } from "@oh-my-pi/pi-tui/render/render-utils";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import type { ReadToolDetails } from "@oh-my-pi/pi-tui/tools/read";
+import { truncateMiddle as truncateMiddleToWidth } from "@oh-my-pi/pi-tui/text/width";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import type { ReadToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/read";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import { findTodoExecutorTarget, taskPacketRow, todoMatchesObservedWorker } from "@oh-my-pi/pi-coding-agent/tools/todo-executor";
@@ -33,11 +33,11 @@ import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discove
 import { resolveAgentModelPatterns, resolveModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { cfgTaskAgentModelOverrides, cfgTaskMaxEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { cfgDefaultThinkingLevel } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { clampThinkingLevelToCeiling, resolveThinkingLevelForModel } from "@oh-my-pi/pi-tui/thinking";
+import { clampThinkingLevelToCeiling, resolveThinkingLevelForModel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { readTodoDisplayLedger } from "@oh-my-pi/pi-coding-agent/tools/todo-plan-display";
 import { refuseProofReview, renderLeadRowBlocks } from "./lead-row-instructions";
 import { checkRowAudits } from "./row_audit";
-import { todoNeedsOwnerDecision, classifyTodoDisplayRow, todoRowAfterWorker, todoRowHasDeliverable, isTodoAwaitingReview, getTodoPlanningIssues, parseUserWait, type TodoPlanPrediction, type TodoPlanForecast, type TodoPlanningIssue, type TodoScheduleInput, type TodoTaskForecast, type RowRiskOptions } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { todoNeedsOwnerDecision, classifyTodoDisplayRow, todoRowAfterWorker, todoRowHasDeliverable, isTodoAwaitingReview, getTodoPlanningIssues, parseUserWait, type TodoPlanPrediction, type TodoPlanForecast, type TodoPlanningIssue, type TodoScheduleInput, type TodoTaskForecast, type RowRiskOptions } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";

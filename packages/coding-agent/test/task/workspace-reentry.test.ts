@@ -13,7 +13,7 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { revivePersistedSubagent, type PersistedReviveSpec } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { persistTaskWorkspace } from "@oh-my-pi/pi-coding-agent/task/workspace";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { VerifiedTaskWorkspace } from "@oh-my-pi/pi-tui/tools/task";
+import type { VerifiedTaskWorkspace } from "../../src/task/task-details";
 
 let root: string;
 let repo: string;
@@ -95,7 +95,6 @@ it("admits legacy isolation using the child checkout and keeps its prompt and re
 		hasUI: false,
 		settings: Settings.isolated({
 			"task.batch": false,
-			"async.enabled": false,
 			"task.structured": false,
 			"task.isolation.enabled": true,
 			"task.isolation.merge": "patch",
@@ -166,7 +165,7 @@ it.each([
 		const tool = await TaskTool.create({
 			cwd: repo,
 			hasUI: false,
-			settings: Settings.isolated({ "task.batch": false, "async.enabled": false, "task.isolation.enabled": true }),
+			settings: Settings.isolated({ "task.batch": false, "task.isolation.enabled": true }),
 			getSessionFile: () => null,
 			getSessionSpawns: () => "*",
 		} as ToolSession);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agentPauseGate } from "@oh-my-pi/pi-agent-core";
-import { formatPlanForecast, formatTaskForecast, forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { formatPlanForecast, formatTaskForecast, forecastTodoPlan } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch, { GLOBAL_KILL_REFUSAL, isGlobalKillCommand } from "./todo_dispatch";
 

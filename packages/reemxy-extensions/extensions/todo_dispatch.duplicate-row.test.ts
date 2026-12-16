@@ -7,8 +7,8 @@ import type {
 	ToolCallEventResult,
 } from "@oh-my-pi/pi-coding-agent";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import todoDispatch from "./todo_dispatch";
 
 async function harness() {

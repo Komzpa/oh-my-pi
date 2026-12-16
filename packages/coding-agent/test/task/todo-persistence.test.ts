@@ -11,7 +11,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tools";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import type { TodoPersistedEdit, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPersistedEdit, TodoPhase } from "../../src/tools/details/todo";
 
 function heavyTodoPlan(rowCount: number): TodoPhase[] {
 	return [
@@ -52,7 +52,7 @@ function createSession(
 	return {
 		cwd: "/tmp",
 		hasUI: false,
-		settings: Settings.isolated({ "async.enabled": true, "task.batch": true }),
+		settings: Settings.isolated({ "task.batch": true }),
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
 		eventBus,

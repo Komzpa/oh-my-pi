@@ -540,6 +540,8 @@ struct Shared {
 	filter:    PathFilter,
 	opts:      GrepOptions,
 	halt:      Arc<AtomicBool>,
+	/// The [`walk::Stop::scope`] the search started under; read, never set.
+	scoped:    Option<walk::Stop>,
 	budget:    Option<ScanBudget>,
 }
 
@@ -553,7 +555,7 @@ impl Shared {
 	}
 
 	fn halted(&self) -> bool {
-		self.halt.load(Ordering::Relaxed)
+		self.halt.load(Ordering::Relaxed) || self.scoped.as_ref().is_some_and(walk::Stop::stopped)
 	}
 
 	/// Counts a kept file toward the scan budget; `false` once it is spent.
@@ -678,6 +680,7 @@ pub async fn grep(fs: &Fs, root: &Path, mut opts: GrepOptions) -> Result<GrepRes
 		budget: ScanBudget::new(opts.max_scan_files, opts.max_scan_bytes),
 		opts,
 		halt,
+		scoped: walk::Stop::scoped(),
 	});
 	if file_type == Some(FileType::File) {
 		if !shared.admit(Some(root_info.size)) {

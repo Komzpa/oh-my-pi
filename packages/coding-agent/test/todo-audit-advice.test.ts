@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 import { buildTodoSchedulePatchEdit, patchTodoSchedule } from "../src/session/todo-schedule-patch";
 
 const initial = (): TodoPhase[] => [{ name: "Ship", tasks: [{ content: "Delivery", status: "completed" }] }];

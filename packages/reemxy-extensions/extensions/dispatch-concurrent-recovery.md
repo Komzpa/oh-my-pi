@@ -1,4 +1,4 @@
-{{{primary}}}
+{{ primary }}
 
 Also pending:
-{{{recovery}}}
+{{ recovery }}

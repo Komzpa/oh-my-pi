@@ -18,7 +18,7 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { applyModelPreset, getSessionModelPreset } from "@oh-my-pi/pi-coding-agent/config/model-presets";
 import { cfgModelPresets } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionAPI, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import { GuestLifecycleEmitter } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/lifecycle-mirror";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
@@ -37,7 +37,7 @@ describe("collab guest extension turn guard", () => {
 	let session: AgentSession | undefined;
 
 	beforeEach(async () => {
-		tempDir = TempDir.createSync("@pi-guest-ext-turn-guard-");
+		tempDir = TempDir.createSync("pi-guest-ext-turn-guard-");
 		authStorage = await AuthStorage.create(path.join(tempDir.path(), "auth.db"));
 	});
 
@@ -111,8 +111,9 @@ describe("collab guest extension turn guard", () => {
 			showError: (message: string) => errors.push(message),
 			syncComposerShape: () => {},
 			syncExtensionLinks: () => {},
+			setToolUIContext: () => {},
 		} as unknown as InteractiveModeContext;
-		new ExtensionUiController(ctx).initializeHookRunner({} as ExtensionUIContext, false);
+		await new ExtensionUiController(ctx).initHooksAndCustomTools();
 
 		const mirror = new GuestLifecycleEmitter();
 		const mirrorHostRun = async (): Promise<void> => {

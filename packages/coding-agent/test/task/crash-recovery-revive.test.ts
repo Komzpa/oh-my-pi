@@ -23,7 +23,7 @@ import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent
 import { recoverCrashedRows } from "@oh-my-pi/pi-coding-agent/task/crash-recovery";
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import { Semaphore } from "@oh-my-pi/pi-coding-agent/task/parallel";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 

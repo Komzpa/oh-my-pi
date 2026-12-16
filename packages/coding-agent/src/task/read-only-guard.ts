@@ -1,5 +1,5 @@
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { shortenPath } from "@oh-my-pi/pi-tui/render/render-utils";
+import { shortenPath } from "../utils/render-utils";
 
 /** Detect tracked checkout changes, including edits to already-dirty files. No rollback: other writers may own them. */
 export async function createReadOnlyGuard(cwd: string): Promise<(() => Promise<string | undefined>) | undefined> {

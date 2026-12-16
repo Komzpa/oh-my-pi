@@ -68,7 +68,7 @@ async function fixture() {
 		new EventBus(),
 	);
 	expect(loaded.errors).toEqual([]);
-	const settings = Settings.isolated({ "task.batch": true, "async.enabled": false });
+	const settings = Settings.isolated({ "task.batch": true });
 	const manager = SessionManager.inMemory(a);
 	const runner = new ExtensionRunner(
 		loaded.extensions,
@@ -79,7 +79,10 @@ async function fixture() {
 		undefined,
 		settings,
 		undefined,
-		() => ({ running, recent: [], delivery: { queued: 0, delivering: false, pendingJobIds: [] } }),
+		{
+			getSnapshot: () => ({ running, recent: [], delivery: { queued: 0, delivering: false, pendingJobIds: [] } }),
+			cancel: () => false,
+		},
 		undefined,
 		undefined,
 		() => phases as never,

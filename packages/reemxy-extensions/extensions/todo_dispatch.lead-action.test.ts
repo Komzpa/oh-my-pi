@@ -4,7 +4,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { convertToLlm } from "../../coding-agent/src/session/messages";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch, { leadActionPending } from "./todo_dispatch";
 import { holdsWriteCustody } from "./dispatch_preflight";
@@ -114,7 +114,7 @@ test("negative control: block on a row without a delivered result still passes",
 	const registry = new AgentRegistry();
 	const spy = vi.spyOn(AgentRegistry, "global").mockReturnValue(registry);
 	const messages = [];
-	registry.register({ id: "Pipes", displayName: "Pipes", kind: "sub", session: { isStreaming: true, steer: async text => { messages.push(text); } } });
+	registry.register({ id: "Pipes", displayName: "Pipes", kind: "sub", session: { isStreaming: true, runStartedAt: NOW, steer: async text => { messages.push(text); } } });
 	try {
 		const h = await harness([{ content: "Fix pipes", status: "in_progress", schedule: { owner: "Pipes", resources: ["/new-worktree"] } }]);
 		await h.hooks.get("tool_result")({ toolName: "todo", input: { op: "schedule", updates: [{ task: "Fix pipes", resources: ["/new-worktree"] }] }, details: { op: "schedule" }, content: [] }, h.ctx);
@@ -150,7 +150,7 @@ test("scope changes notify the current live continuation instead of the historic
 	const registry = new AgentRegistry();
 	const spy = vi.spyOn(AgentRegistry, "global").mockReturnValue(registry);
 	const messages = [];
-	for (const id of ["OldGate", "NewCoder"]) registry.register({ id, displayName: id, kind: "sub", session: { isStreaming: true, steer: async (text, _images, options) => { messages.push({ id, text, options }); } } });
+	for (const id of ["OldGate", "NewCoder"]) registry.register({ id, displayName: id, kind: "sub", session: { isStreaming: true, runStartedAt: NOW, steer: async (text, _images, options) => { messages.push({ id, text, options }); } } });
 	try {
 		const row = { content: "Repair component", status: "in_progress", schedule: { owner: "NewCoder", resources: [], executor: { workerId: "OldGate", outcome: "completed", finishedAt: NOW } } };
 		const h = await harness([row]);

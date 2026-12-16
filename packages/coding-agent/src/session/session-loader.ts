@@ -1,15 +1,17 @@
 import { entryRevision, headerRevision, foldJournalRecords } from "./journal-records";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import * as path from "node:path";
 import {
 	ConcatSink,
 	getBlobsDir,
 	isEisdir,
 	isEnoent,
 	isEnotdir,
+	isRecord,
 	parseJsonlLenient,
+	parseJsonlLenientAsync,
 	peekFile,
 	withLoopPhase,
 } from "@oh-my-pi/pi-utils";
@@ -26,6 +28,7 @@ import {
 } from "./blob-store";
 import { ExecutorObservationCompactor, ExecutorObservationReferences } from "./executor-observation-compaction";
 import {
+	buildSessionContext,
 	buildSessionContextFromLeafPath,
 	selectSessionContextEntriesFromLeafPath,
 	sessionContextEntryMetadata,
@@ -35,7 +38,6 @@ import {
 	CURRENT_SESSION_VERSION,
 	type CompactionEntry,
 	type FileEntry,
-	type RawFileEntry,
 	type SessionEntry,
 	type SessionHeader,
 	sessionEntryLeafId,
@@ -43,9 +45,9 @@ import {
 import { sanitizeRehydratedOpenAIResponsesAssistantMessage } from "./messages";
 import { generateId, migrateToCurrentVersion, migrateV1SessionEntry } from "./session-migrations";
 import { isExternalizableImagePosition, isPersistenceTruncatedString } from "./session-persistence";
-import { FileSessionStorage, type SessionStorage } from "./session-storage";
+import { customSessionStorage, FileSessionStorage, type SessionStorage } from "./session-storage";
 import { enotdir } from "./session-storage-errors";
-import { SESSION_HEADER_READ_LIMIT, sessionHeaderIdFromPrefix } from "./session-header-id";
+import { readSessionHeaderPrefix } from "./session-header-id";
 import {
 	parseTitleSlotFromContent,
 	parseTitleSlotLine,
@@ -186,48 +188,38 @@ function applyTitleSlot(entry: FileEntry | undefined, slot: SessionTitleUpdate |
 	}
 }
 
-/** Parse session JSONL while stripping and folding the optional fixed title slot. */
-export function parseSessionContent(content: string): SessionLoadResult {
+function sessionContentReader(content: string) {
 	const { body, slot } = splitTitleSlot(content);
 	let malformedRecords = 0;
-	const records = parseJsonlLenient<RawFileEntry>(body, {
+	return {
+		body,
 		onMalformedRecord: () => {
 			malformedRecords++;
 		},
-	}) as FileEntry[];
-	applyTitleSlot(records[0], slot);
-	const entries = foldJournalRecords(records);
-	return {
-		entries,
-		titleSlot: slot,
-		malformedRecords,
-		sourceSize: Buffer.byteLength(content, "utf8"),
-		invalidHeader: entries.length > 0 ? !isValidSessionHeader(entries[0]) : malformedRecords > 0,
+		result(records: FileEntry[]): SessionLoadResult {
+			applyTitleSlot(records[0], slot);
+			const entries = foldJournalRecords(records);
+			return {
+				entries,
+				titleSlot: slot,
+				malformedRecords,
+				sourceSize: Buffer.byteLength(content, "utf8"),
+				invalidHeader: entries.length > 0 ? !isValidSessionHeader(entries[0]) : malformedRecords > 0,
+			};
+		},
 	};
 }
 
-/** First read; holds the title slot and any real header, so the full limit is read only for outliers. */
-const SESSION_HEADER_FIRST_READ = 16 * 1024;
+/** Parse session JSONL while stripping and folding the optional fixed title slot. */
+export function parseSessionContent(content: string): SessionLoadResult {
+	const reader = sessionContentReader(content);
+	return reader.result(parseJsonlLenient<FileEntry>(reader.body, reader));
+}
 
-/** {@link sessionHeaderIdFromPrefix} result when the window ends inside the first record. */
-const HEADER_INCOMPLETE = Symbol("header-incomplete");
-
-/**
- * The session id in `filePath`'s header, or `undefined` when there is no file
- * there or it does not start with a valid session header. Reads
- * {@link SESSION_HEADER_FIRST_READ} bytes, and up to
- * {@link SESSION_HEADER_READ_LIMIT} only when the first record runs past them.
- */
+/** Read the session id from the header without parsing the rest of the transcript. */
 export async function readSessionHeaderId(filePath: string): Promise<string | undefined> {
 	try {
-		const id = await peekFile(filePath, SESSION_HEADER_FIRST_READ, prefix =>
-			prefix.length < SESSION_HEADER_FIRST_READ
-				? sessionHeaderIdFromPrefix(prefix)
-				: (sessionHeaderIdFromPrefix(prefix) ?? HEADER_INCOMPLETE),
-		);
-		if (id !== HEADER_INCOMPLETE) return id;
-		const full = await peekFile(filePath, SESSION_HEADER_READ_LIMIT, prefix => sessionHeaderIdFromPrefix(prefix));
-		return full ?? undefined;
+		return (await readSessionHeaderPrefix(filePath))?.header.id;
 	} catch (err) {
 		if (isEnoent(err) || isEnotdir(err) || isEisdir(err)) return undefined;
 		throw err;
@@ -626,7 +618,7 @@ export function parseSessionEntries(content: string): FileEntry[] {
 	return parseSessionContent(content).entries;
 }
 function shouldStreamEntries(storage: SessionStorage, size: number): boolean {
-	return storage instanceof FileSessionStorage && size >= STREAM_LOAD_THRESHOLD_BYTES;
+	return customSessionStorage(storage) === undefined && size >= STREAM_LOAD_THRESHOLD_BYTES;
 }
 
 async function loadWithKnownSize(
@@ -634,26 +626,23 @@ async function loadWithKnownSize(
 	storage: SessionStorage,
 	size: number,
 	options?: LoadSessionOptions,
-): Promise<{ loaded: SessionLoadResult; sourceSize: number }> {
+): Promise<SessionLoadResult> {
+	let loaded: SessionLoadResult;
 	if (shouldStreamEntries(storage, size)) {
-		const loaded = await loadEntriesFromFileStream(filePath, options);
-		const sourceSize = loaded.sourceSize ?? 0;
-		return { loaded: loaded.invalidHeader ? { ...loaded, entries: [] } : loaded, sourceSize };
+		loaded = await loadEntriesFromFileStream(filePath, options);
+	} else {
+		const reader = sessionContentReader(await storage.readText(filePath));
+		loaded = reader.result(await parseJsonlLenientAsync<FileEntry>(reader.body, reader));
+		if (options?.compactExecutorObservations) {
+			const references = new ExecutorObservationReferences();
+			for (const entry of loaded.entries) references.visit(entry);
+			const compactor = new ExecutorObservationCompactor(references.ids);
+			for (const entry of loaded.entries) compactor.push(entry);
+			compactor.flush();
+			loaded.entries = compactor.entries;
+		}
 	}
-	const content = await storage.readText(filePath);
-	const loaded = parseSessionContent(content);
-	if (options?.compactExecutorObservations) {
-		const references = new ExecutorObservationReferences();
-		for (const entry of loaded.entries) references.visit(entry);
-		const compactor = new ExecutorObservationCompactor(references.ids);
-		for (const entry of loaded.entries) compactor.push(entry);
-		compactor.flush();
-		loaded.entries = compactor.entries;
-	}
-	return {
-		loaded: loaded.invalidHeader ? { ...loaded, entries: [] } : loaded,
-		sourceSize: Buffer.byteLength(content, "utf8"),
-	};
+	return loaded.invalidHeader ? { ...loaded, entries: [] } : loaded;
 }
 
 /**
@@ -684,8 +673,7 @@ export async function loadSessionFile(
 ): Promise<SessionLoadResult> {
 	try {
 		const statSize = storage.statSync(filePath).size;
-		const { loaded, sourceSize } = await loadWithKnownSize(filePath, storage, statSize, options);
-		return { ...loaded, sourceSize };
+		return await loadWithKnownSize(filePath, storage, statSize, options);
 	} catch (caught) {
 		// Windows reports ENOENT where POSIX reports ENOTDIR for a path running
 		// through a regular file; restore ENOTDIR so that path error is never
@@ -693,7 +681,7 @@ export async function loadSessionFile(
 		const err =
 			isEnoent(caught) &&
 			process.platform === "win32" &&
-			storage instanceof FileSessionStorage &&
+			customSessionStorage(storage) === undefined &&
 			(await hasFileAsPathComponent(filePath))
 				? enotdir(filePath)
 				: caught;
@@ -985,7 +973,7 @@ export async function visitEntriesFromFile(
 		return;
 	}
 
-	for (const entry of (await loadWithKnownSize(filePath, storage, size)).loaded.entries) {
+	for (const entry of (await loadWithKnownSize(filePath, storage, size)).entries) {
 		if (visit(entry) === false) return;
 	}
 }
@@ -994,13 +982,49 @@ function hasImageUrl(value: unknown): value is { image_url: string } {
 	return typeof value === "object" && value !== null && "image_url" in value && typeof value.image_url === "string";
 }
 
+function hasAudioUrl(value: unknown): value is { audio_url: string } {
+	return typeof value === "object" && value !== null && "audio_url" in value && typeof value.audio_url === "string";
+}
+
 /** A persisted blob reference and the field that holds it. */
 interface BlobRefSite {
-	holder: Record<string, unknown>;
-	key: string;
 	ref: string;
-	/** Provider image URLs persist the whole data URL; image payloads persist bare base64. */
+	/** Provider image URLs and text records persist the whole string; image payloads persist bare base64. */
 	asDataUrl: boolean;
+	/** Store the resolved data in place; a blob that is gone resolves to `ref` itself. */
+	settle(data: string): void;
+}
+
+function fieldSite(holder: Record<string, unknown>, key: string, ref: string, asDataUrl: boolean): BlobRefSite {
+	return {
+		ref,
+		asDataUrl,
+		settle: data => {
+			holder[key] = data;
+		},
+	};
+}
+
+/**
+ * Sites for a Cursor assistant turn's externalized server records. A record whose blob is gone voids the turn's
+ * payload: the provider then rebuilds the turn from its content, rather than sending a storage ref as a record.
+ */
+function collectCursorRecordSites(message: Record<string, unknown>, sites: BlobRefSite[]): void {
+	const payload = message.providerPayload;
+	if (!isRecord(payload) || payload.type !== "cursorHistory" || !Array.isArray(payload.records)) return;
+	const records: unknown[] = payload.records;
+	for (let index = 0; index < records.length; index++) {
+		const ref = records[index];
+		if (typeof ref !== "string" || !isBlobRef(ref)) continue;
+		sites.push({
+			ref,
+			asDataUrl: true,
+			settle: data => {
+				if (isBlobRef(data)) delete message.providerPayload;
+				else records[index] = data;
+			},
+		});
+	}
 }
 
 /**
@@ -1009,7 +1033,7 @@ interface BlobRefSite {
  */
 function collectBlobRefSites(value: unknown, sites: BlobRefSite[], key?: string): void {
 	if (key !== "frames" && isExternalizableImagePosition(value, key) && isBlobRef(value.data)) {
-		sites.push({ holder: value, key: "data", ref: value.data, asDataUrl: false });
+		sites.push(fieldSite(value, "data", value.data, false));
 		return;
 	}
 
@@ -1021,12 +1045,17 @@ function collectBlobRefSites(value: unknown, sites: BlobRefSite[], key?: string)
 	if (typeof value !== "object" || value === null) return;
 	const holder = value as Record<string, unknown>;
 	if (holder.type === "image_generation_call" && typeof holder.result === "string" && isBlobRef(holder.result)) {
-		sites.push({ holder, key: "result", ref: holder.result, asDataUrl: false });
+		sites.push(fieldSite(holder, "result", holder.result, false));
 	}
 
 	if (hasImageUrl(value) && isBlobRef(value.image_url)) {
-		sites.push({ holder, key: "image_url", ref: value.image_url, asDataUrl: true });
+		sites.push(fieldSite(holder, "image_url", value.image_url, true));
 	}
+	if (hasAudioUrl(value) && isBlobRef(value.audio_url)) {
+		sites.push(fieldSite(holder, "audio_url", value.audio_url, true));
+	}
+
+	if (holder.role === "assistant") collectCursorRecordSites(holder, sites);
 
 	for (const childKey in holder) collectBlobRefSites(holder[childKey], sites, childKey);
 }
@@ -1105,7 +1134,7 @@ async function resolveBlobRefs(values: readonly unknown[], blobStore: BlobStore)
 				})();
 				resolved.set(key, data);
 			}
-			site.holder[site.key] = await data;
+			site.settle(await data);
 		}),
 	);
 }
@@ -1134,7 +1163,7 @@ export function resolveBlobRefsInEntriesSync(entries: FileEntry[], blobStore: Bl
 				: resolveImageDataSync(blobStore, site.ref);
 			resolved.set(key, data);
 		}
-		site.holder[site.key] = data;
+		site.settle(data);
 	}
 }
 
@@ -1146,42 +1175,52 @@ export function resolveBlobRefsInEntriesSync(entries: FileEntry[], blobStore: Bl
  * provider-context builder which drops them. Does NOT create a writer or take
  * the session lock — safe to call against a file another session is writing.
  */
-export async function loadSessionMessagesReadOnly(filePath: string): Promise<AgentMessage[]> {
+export async function loadSessionMessagesReadOnly(filePath: string, storage?: SessionStorage): Promise<AgentMessage[]> {
 	const blobs = new BlobStore(getBlobsDir());
-	const byId = new Map<string, PositionedSessionEntry>();
-	let leafId: string | null = null;
-	let lastSelfSelected: string | null = null;
-	const loaded = await visitSessionFileForResume(filePath, (entry, position) => {
-		byId.set(position.id, position);
-		leafId = sessionEntryLeafId(entry);
-		if (leafId === entry.id) lastSelfSelected = leafId;
-	});
-	if (leafId !== null && !byId.has(leafId)) leafId = lastSelfSelected;
-	let leaf = leafId === null ? undefined : byId.get(leafId);
-	if (loaded.invalidHeader || loaded.entries.length === 0 || loaded.sourceFd === undefined) return [];
-	const fd = loaded.sourceFd;
 	let messages: AgentMessage[];
-	try {
-		const path: PositionedSessionEntry[] = [];
-		const seen = new Set<string>();
-		while (leaf && !seen.has(leaf.id)) {
-			seen.add(leaf.id);
-			path.push(leaf);
-			leaf = leaf.parentId ? byId.get(leaf.parentId) : undefined;
-		}
-		const options = {
+	if (customSessionStorage(storage) !== undefined) {
+		const sessionEntries = await loadSessionEntriesReadOnly(filePath, storage);
+		if (sessionEntries.length === 0) return [];
+		({ messages } = buildSessionContext(sessionEntries, undefined, undefined, {
 			transcript: true,
 			collapseCompactedHistory: true,
-			resolveFrameData: (data: string) => lazyImageDataSync(blobs, data),
-		};
-		const selected = selectSessionContextEntriesFromLeafPath(
-			path,
-			id => readPositionedSessionEntry(fd, byId.get(id)!),
-			options,
-		);
-		({ messages } = buildSessionContextFromLeafPath(selected, options));
-	} finally {
-		fs.closeSync(fd);
+			resolveFrameData: data => lazyImageDataSync(blobs, data),
+		}));
+	} else {
+		const byId = new Map<string, PositionedSessionEntry>();
+		let leafId: string | null = null;
+		let lastSelfSelected: string | null = null;
+		const loaded = await visitSessionFileForResume(filePath, (entry, position) => {
+			byId.set(position.id, position);
+			leafId = sessionEntryLeafId(entry);
+			if (leafId === entry.id) lastSelfSelected = leafId;
+		});
+		if (leafId !== null && !byId.has(leafId)) leafId = lastSelfSelected;
+		let leaf = leafId === null ? undefined : byId.get(leafId);
+		if (loaded.invalidHeader || loaded.entries.length === 0 || loaded.sourceFd === undefined) return [];
+		const fd = loaded.sourceFd;
+		try {
+			const path: PositionedSessionEntry[] = [];
+			const seen = new Set<string>();
+			while (leaf && !seen.has(leaf.id)) {
+				seen.add(leaf.id);
+				path.push(leaf);
+				leaf = leaf.parentId ? byId.get(leaf.parentId) : undefined;
+			}
+			const options = {
+				transcript: true,
+				collapseCompactedHistory: true,
+				resolveFrameData: (data: string) => lazyImageDataSync(blobs, data),
+			};
+			const selected = selectSessionContextEntriesFromLeafPath(
+				path,
+				id => readPositionedSessionEntry(fd, byId.get(id)!),
+				options,
+			);
+			({ messages } = buildSessionContextFromLeafPath(selected, options));
+		} finally {
+			fs.closeSync(fd);
+		}
 	}
 	// A collapsed summary carries the remote-compaction replacement history for
 	// provider replay only; this transcript is never replayed, and the renderer
@@ -1194,4 +1233,28 @@ export async function loadSessionMessagesReadOnly(filePath: string): Promise<Age
 	);
 	await resolveBlobRefs(displayMessages, blobs);
 	return displayMessages;
+}
+
+/**
+ * Whole text transcript of a session file along the persisted leaf path: every
+ * turn, each compaction inline as its summary, so turns number as in the file
+ * however often the context was compacted. Image blob refs stay unresolved; the
+ * transcript renders text only. No writer, no session lock.
+ */
+export async function loadSessionTranscriptReadOnly(
+	filePath: string,
+	storage?: SessionStorage,
+): Promise<AgentMessage[]> {
+	const sessionEntries = await loadSessionEntriesReadOnly(filePath, storage);
+	if (sessionEntries.length === 0) return [];
+	return buildSessionContext(sessionEntries, undefined, undefined, { transcript: true }).messages;
+}
+
+/** A session file's entries, migrated to the current version, legacy snapcompact frames repaired. */
+async function loadSessionEntriesReadOnly(filePath: string, storage?: SessionStorage): Promise<SessionEntry[]> {
+	const entries = await loadEntriesFromFile(filePath, storage);
+	if (entries.length === 0) return [];
+	migrateToCurrentVersion(entries);
+	for (const entry of entries) repairTruncatedSnapcompactFrames(entry);
+	return entries.filter((e): e is SessionEntry => e.type !== "session");
 }

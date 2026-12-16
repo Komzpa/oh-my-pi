@@ -10,8 +10,8 @@ import {
 	type DeliveryVerdict,
 } from "./delivery_critic";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { TodoSchedule } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import { forecastTodoPlan, formatTaskForecastDisplay } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoSchedule } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import { forecastTodoPlan, formatTaskForecastDisplay } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 let serial = 0;
 function harness(outcome: "completed" | "failed" = "completed", preview = false) {

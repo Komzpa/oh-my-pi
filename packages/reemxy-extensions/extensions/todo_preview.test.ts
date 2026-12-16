@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import { formatTaskForecastDisplay, forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import { formatTaskForecastDisplay, forecastTodoPlan } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import {
 	overduePreviewRows,
 	previewCommits,

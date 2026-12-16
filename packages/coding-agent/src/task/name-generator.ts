@@ -1528,7 +1528,7 @@ function capitalize(s: string): string {
 	return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-let usedNames = new Set<string>();
+const usedNames = new Set<string>();
 
 /**
  * Generate a unique two-word identifier (e.g., "SwiftFalcon").
@@ -1577,12 +1577,11 @@ export function sanitizeAgentId(value: string | undefined): string | undefined {
 		.slice(0, 48);
 	return sanitized || undefined;
 }
-
 /**
  * Reset name generator state (for testing).
  */
 export function resetTaskNames(): void {
-	usedNames = new Set<string>();
+	usedNames.clear();
 }
 
 /** Stable harness identity; collision suffixes remain the allocator's responsibility. */

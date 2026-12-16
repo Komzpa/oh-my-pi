@@ -1,4 +1,4 @@
-import type { TodoSchedule, TodoAuditFinding } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoSchedule, TodoAuditFinding } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 export type AuditFinding = TodoAuditFinding;
 

@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { TodoTool, getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import todoDispatch from "./todo_dispatch";
@@ -48,6 +48,14 @@ async function harness(enabled) {
 						firstRequirementAt: asked,
 						owner: "Gate",
 						dependencies: [],
+						estimate: {
+							optimisticSeconds: 60,
+							likelySeconds: 120,
+							pessimisticSeconds: 300,
+							confidence: "medium",
+							basis: "fixture",
+							updatedAt: asked,
+						},
 						executor: {
 							workerId: "Rename",
 							agentProfile: "coder",

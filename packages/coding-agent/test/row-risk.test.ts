@@ -1,7 +1,7 @@
 import { expect, test, spyOn } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { ModelRegistry } from "../src/config/model-registry";
-import * as riskParser from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as riskParser from "../src/tools/todo-row-risk";
 import * as discovery from "../src/task/discovery";
 import * as modelResolver from "../src/config/model-resolver";
 import { Settings } from "../src/config/settings";

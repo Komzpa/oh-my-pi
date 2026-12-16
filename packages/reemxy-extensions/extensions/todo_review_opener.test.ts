@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { openReviewPages } from "./todo_review_opener";
 
 test("pending card claims survive restart, serialize concurrent checks, and admit changed content", async () => {

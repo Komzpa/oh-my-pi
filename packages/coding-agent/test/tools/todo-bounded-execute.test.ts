@@ -5,7 +5,7 @@ import type { RequirementEntryMetadata } from "../../src/session/requirements-br
 import { createRequirementCandidates } from "../../src/tools/requirements-ledger";
 import type { ToolSession } from "../../src/tools";
 import { getRequirementArtifactTodoPhases, TodoTool, USER_TODO_EDIT_CUSTOM_TYPE } from "../../src/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 const phases: TodoPhase[] = [
 	{

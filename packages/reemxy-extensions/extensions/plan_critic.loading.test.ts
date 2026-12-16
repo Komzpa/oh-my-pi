@@ -42,7 +42,7 @@ for (const mode of ["resume", "restore", "package"] as const) {
 			agentDir: path.join(dir, "agent"),
 			sessionManager: manager,
 			modelRegistry: new ModelRegistry(auth),
-			settings: Settings.isolated({ "compaction.enabled": false, "async.enabled": false }),
+			settings: Settings.isolated({ "compaction.enabled": false }),
 			disableExtensionDiscovery: true,
 			additionalExtensionPaths:
 				mode === "package"

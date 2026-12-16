@@ -1,8 +1,8 @@
 import { afterEach, expect, test, spyOn } from "bun:test";
 import { applyOpsToPhases, markdownToPhases, phasesToMarkdown } from "../src/tools/todo";
-import { forecastTodoPlan, formatTaskForecastDisplay } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { forecastTodoPlan, formatTaskForecastDisplay } from "../src/tools/todo-schedule";
 import { applyTodoExecutorObservation } from "../src/tools/todo-executor";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 
 afterEach(() => {
 	jestClock?.mockRestore();

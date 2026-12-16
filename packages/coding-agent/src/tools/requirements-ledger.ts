@@ -1,7 +1,7 @@
 import boundedAuditNotice from "../prompts/session/requirements-ledger-bounded-audit.md" with { type: "text" };
-import { shortenPath } from "@oh-my-pi/pi-tui/render/render-utils";
+import { shortenPath } from "../utils/render-utils";
 import { isRecord, prompt } from "@oh-my-pi/pi-utils";
-import type { TodoItem, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoItem, TodoPhase } from "./details/todo";
 
 import type { SessionEntry } from "../session/session-entries";
 import rowAuditTemplate from "../prompts/session/requirements-ledger-row-audit.md" with { type: "text" };
@@ -14,7 +14,7 @@ import {
 	splitRequirementIdentitySegments,
 	type RequirementIdentity,
 } from "../utils/requirement-artifact";
-declare module "@oh-my-pi/pi-tui/tools/todo" {
+declare module "./details/todo" {
 	interface TodoItem {
 		/** User-owned check; does not constitute verification or close the row. */
 		awaitingUser?: { action: string; ids?: string[] };

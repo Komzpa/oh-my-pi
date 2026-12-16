@@ -11,7 +11,7 @@ import {
 	getLatestRequirements,
 	REQUIREMENTS_LEDGER_CUSTOM_TYPE,
 } from "@oh-my-pi/pi-coding-agent/tools/requirements-ledger";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 
 const AT = "2026-10-04T12:00:00.000Z";
 const LINKED_ROW = "Preserve linked work";

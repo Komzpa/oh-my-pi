@@ -30,6 +30,7 @@ rust_binary(
 
 rust_library(
     name = "vcs",
+    lint_config = "//bazel/lints:workspace_lints",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "omp_vcs",

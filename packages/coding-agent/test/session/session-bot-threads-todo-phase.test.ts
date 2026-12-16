@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { TodoCommandController } from "../../src/modes/controllers/todo-command-controller";
 import type { InteractiveModeContext } from "../../src/modes/types";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 describe("todo phase command selectors", () => {
 	it.each([

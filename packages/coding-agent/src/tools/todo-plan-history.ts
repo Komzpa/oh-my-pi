@@ -1,5 +1,5 @@
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import type { TodoPlanPrediction } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "./details/todo";
+import type { TodoPlanPrediction } from "./todo-schedule";
 import { selectBranchNewestFirst, type BranchSource } from "../session/branch-selection";
 
 export const TODO_PLAN_HISTORY_CUSTOM_TYPE = "todo_plan_prediction";

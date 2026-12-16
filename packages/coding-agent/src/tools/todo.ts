@@ -7,24 +7,22 @@ import {
 	isTodoSelectionEntryMetadata,
 	type BranchSource,
 } from "../session/branch-selection";
-import type {
-	TodoArchivePersistedEdit,
-	TodoArchiveSummary,
-	TodoOperationPersistedEdit,
-	TodoReworkAttemptPersistedEdit,
-} from "@oh-my-pi/pi-tui/tools/todo";
 import {
 	formatTodoArchiveSummary,
-	type TodoStatus,
-	type TodoDeploymentBinding,
-	type TodoOperation,
-	type TodoItem,
-	type TodoPhase,
+	type TodoArchivePersistedEdit,
+	type TodoArchiveSummary,
 	type TodoCompletionTransition,
-	type TodoToolDetails,
+	type TodoDeploymentBinding,
+	type TodoItem,
+	type TodoOperation,
+	type TodoOperationPersistedEdit,
 	type TodoPersistedEdit,
+	type TodoPhase,
+	type TodoReworkAttemptPersistedEdit,
+	type TodoStatus,
+	type TodoToolDetails,
 	todoTaskTargets,
-} from "@oh-my-pi/pi-tui/tools/todo";
+} from "./details/todo";
 import {
 	todoNeedsOwnerDecision,
 	retainTodoDependencyReviews,
@@ -40,12 +38,13 @@ import {
 	type TodoPlanPrediction,
 	type TodoReworkAttempt,
 	validateTodoDependencies,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "./todo-schedule";
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { isRecord, prompt } from "@oh-my-pi/pi-utils";
+import { earlierCalls, everyCall, type FileTouchingTool } from "./earlier-calls";
 
 import { launchScope } from "@oh-my-pi/pi-utils/launch-trace";
 import todoDescription from "../prompts/tools/todo.md" with { type: "text" };
@@ -270,7 +269,7 @@ const todoSchema = type({
 	),
 	"list?": InitListEntry.array().describe("phases for init"),
 	"task?": type("string | string[]").describe(
-		"verbatim task content; array targets several (not start); with view, show that task and its full attempt history",
+		"exact task text, never an index or ID; array targets several (not start); with view, show that task and its full attempt history",
 	),
 	"phase?": type("string").describe("phase name; with view, lists that whole phase including closed rows"),
 	"archive?": type("boolean").describe("with view, include archived rows"),
@@ -280,6 +279,9 @@ const todoSchema = type({
 		detail: "string",
 		"deferUntil?": "number",
 	}),
+	// No `atLeastLength(1)` here: `items` is only meaningful for `init`/`append`,
+	// and both enforce non-empty with op-specific errors. A stray `items: []` on
+	// an op that ignores it (e.g. `view`) must not be a hard schema rejection.
 	"items?": type("string")
 		.describe("task content")
 		.array()
@@ -2165,30 +2167,69 @@ export function getAcceptedTodoRows(entries: SessionEntry[]): Set<string> {
 	return accepted;
 }
 
+/** Max open-task labels quoted in a not-found hint; keeps repeated misses cheap. */
+const NOT_FOUND_LABEL_LIMIT = 5;
+
+/**
+ * One hint per failed lookup batch: says `task` takes exact task text (never an
+ * index or ID) and quotes the first few open labels so the model can retry
+ * without a `view` round trip.
+ */
+function taskNotFoundHint(phases: TodoPhase[], missing: readonly string[]): string {
+	let total = 0;
+	const open: string[] = [];
+	for (const phase of phases) {
+		for (const task of phase.tasks) {
+			total++;
+			if (task.status === "pending" || task.status === "in_progress") open.push(task.content);
+		}
+	}
+	if (total === 0) return "The todo list is empty — was it replaced or not yet created?";
+	const byIndexOrId = missing.some(content => /^(?:task-)?\d+$/.test(content));
+	const lead = byIndexOrId
+		? "Tasks are referenced by their exact text, not by index or ID (task-1)."
+		: "`task` must be a task's exact text.";
+	if (open.length === 0) return `${lead} No open tasks remain; use view to list all tasks.`;
+	const shown = open
+		.slice(0, NOT_FOUND_LABEL_LIMIT)
+		.map(content => JSON.stringify(content))
+		.join(", ");
+	const more = open.length > NOT_FOUND_LABEL_LIMIT ? ` (+${open.length - NOT_FOUND_LABEL_LIMIT} more; use view)` : "";
+	return `${lead} Open tasks: ${shown}${more}`;
+}
+
 function resolveTaskOrError(
 	phases: TodoPhase[],
 	content: string | undefined,
 	errors: string[],
 ): { task: TodoItem; phase: TodoPhase } | undefined {
-	if (!content) {
-		errors.push("Missing task content");
-		return undefined;
-	}
-	const hit = findTaskByContent(phases, content);
-	if (!hit) {
-		if (/^task-\d+$/.test(content)) {
-			errors.push(
-				`Task "${content}" not found. Tasks are referenced by content, not by IDs — pass the task's full text from the previous result.`,
-			);
-		} else {
-			const totalTasks = phases.reduce((sum, phase) => sum + phase.tasks.length, 0);
-			const hint = totalTasks === 0 ? " (todo list is empty — was it replaced or not yet created?)" : "";
-			errors.push(`Task "${content}" not found${hint}`);
-		}
-	}
-	return hit;
+	return resolveTasksOrError(phases, content ? [content] : [], errors)[0];
 }
 
+/** Resolve every targeted task, recording one error per missing content. */
+function resolveTasksOrError(
+	phases: TodoPhase[],
+	contents: string[],
+	errors: string[],
+): { task: TodoItem; phase: TodoPhase }[] {
+	if (contents.length === 0) {
+		errors.push("Missing task content");
+		return [];
+	}
+	const hits: { task: TodoItem; phase: TodoPhase }[] = [];
+	const missing: string[] = [];
+	for (const content of contents) {
+		const hit = findTaskByContent(phases, content);
+		if (hit) {
+			hits.push(hit);
+		} else {
+			missing.push(content);
+			errors.push(`Task "${content}" not found`);
+		}
+	}
+	if (missing.length > 0) errors.push(taskNotFoundHint(phases, missing));
+	return hits;
+}
 function resolvePhaseOrError(phases: TodoPhase[], name: string | undefined, errors: string[]): TodoPhase | undefined {
 	if (!name) {
 		errors.push("Missing phase name");
@@ -2250,8 +2291,44 @@ function validateBlockReason(reason: string | undefined): string | undefined {
 	return normalized;
 }
 
-/** Phase name for `init` given a flat `items` list with no explicit `phase`. */
-const DEFAULT_INIT_PHASE = "Tasks";
+/**
+ * Whether a task entry is a JSON object/array rather than task text. The
+ * argument repair layer stringifies non-string entries of a string array (a
+ * phase object passed in `items`), so by the time they reach the tool they are
+ * JSON text; storing that as a task label makes the task unaddressable.
+ */
+function isEncodedContainer(content: string): boolean {
+	const trimmed = content.trim();
+	if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false;
+	try {
+		const parsed: unknown = JSON.parse(trimmed);
+		return typeof parsed === "object" && parsed !== null;
+	} catch {
+		return false;
+	}
+}
+
+/** Reject task entries that are not plain text; returns whether any were found. */
+function rejectNonTextTasks(items: readonly string[], errors: string[]): boolean {
+	let rejected = false;
+	for (const content of items) {
+		if (!isEncodedContainer(content)) continue;
+		const preview = content.length > 80 ? `${content.slice(0, 80)}…` : content;
+		errors.push(
+			`Task entries must be plain strings, got ${preview}; group tasks into phases with list: [{phase, items: [...]}]`,
+		);
+		rejected = true;
+	}
+	return rejected;
+}
+
+const INIT_SHAPE_HINT =
+	'init wants list: [{"phase": "Name", "items": ["task", ...]}] or flat items: ["task", ...] (JSON arrays, not strings)';
+
+const TODO_FIELDS = new Set(["op", "list", "task", "phase", "items", "override"]);
+
+/** Default phase name for flat `init` and `append` to an empty list; imported foreign plans land in it too. */
+export const DEFAULT_INIT_PHASE = "Tasks";
 
 function initPhases(entry: TodoOpEntryValue, errors: string[]): TodoPhase[] {
 	// (optionally with a bare `phase`) instead of the canonical
@@ -2261,7 +2338,7 @@ function initPhases(entry: TodoOpEntryValue, errors: string[]): TodoPhase[] {
 	const flat = entry.items && entry.items.length > 0 ? [{ phase: entry.phase, items: entry.items }] : undefined;
 	const list = entry.list?.length ? entry.list : (flat ?? entry.list);
 	if (!list) {
-		errors.push("Missing list for init operation");
+		errors.push(`Missing list for init operation; ${INIT_SHAPE_HINT}`);
 		return [];
 	}
 	// An empty phase name cannot be explicitly targeted, so it gets the default.
@@ -2271,6 +2348,7 @@ function initPhases(entry: TodoOpEntryValue, errors: string[]): TodoPhase[] {
 	const seenPhases = new Set<string>();
 	const seenTasks = new Set<string>();
 	for (const listEntry of list) {
+		if (rejectNonTextTasks(listEntry.items, errors)) continue;
 		const name = listEntry.phase || DEFAULT_INIT_PHASE;
 		if (seenPhases.has(name)) {
 			errors.push(`Duplicate phase "${name}" in init list`);
@@ -2292,14 +2370,11 @@ function initPhases(entry: TodoOpEntryValue, errors: string[]): TodoPhase[] {
 }
 
 function appendItems(phases: TodoPhase[], entry: TodoOpEntryValue, errors: string[]): TodoPhase[] {
-	if (entry.phase === "") {
-		errors.push("Missing phase name for append operation");
-		return phases;
-	}
 	if (!entry.items || entry.items.length === 0) {
 		errors.push("Missing items for append operation");
 		return phases;
 	}
+	if (rejectNonTextTasks(entry.items, errors)) return phases;
 
 	// Validate the whole batch before mutating so a failing op reports every
 	// duplicate and leaves nothing half-applied.
@@ -2314,9 +2389,11 @@ function appendItems(phases: TodoPhase[], entry: TodoOpEntryValue, errors: strin
 	}
 	if (hasDuplicate) return phases;
 
-	const active = entry.phase === undefined ? nextActionableTask(phases) : undefined;
+	// A blank `phase` is how schema-filling models spell "omitted"; both pick the default phase.
+	const requested = entry.phase?.trim() ? entry.phase : undefined;
+	const active = requested === undefined ? nextActionableTask(phases) : undefined;
 	const name =
-		entry.phase ??
+		requested ??
 		(active ? phases.find(phase => phase.tasks.includes(active))?.name : phases.at(-1)?.name) ??
 		DEFAULT_INIT_PHASE;
 	let phase = findPhaseByName(phases, name);
@@ -2826,7 +2903,14 @@ function applyEntryOperation(
 				restoreArchivedTask(phases, archived, entry.task) ??
 				resolveTaskOrError(phases, entry.task, errors);
 			if (!hit) return phases;
-			const planningIssues = getTodoPlanningIssues(phases);
+			const hasScheduledPlan = phases.some(phase =>
+				phase.tasks.some(
+					task => task.schedule?.estimate !== undefined || Array.isArray(task.schedule?.dependencies),
+				),
+			);
+			const planningIssues = getTodoPlanningIssues(phases).filter(
+				issue => hasScheduledPlan || (issue.code !== "missing-estimate" && issue.code !== "missing-dependencies"),
+			);
 			if (planningIssues.length > 0) {
 				errors.push(
 					`Cannot start work while plan repairs remain: ${planningIssues.map(issue => issue.message).join("; ")}`,
@@ -2952,6 +3036,15 @@ function resolveTodoParams(raw: unknown, hasExistingPhases: boolean): TodoOpEntr
 		const deadlineKeys = ["deadlineAt", "due", "dueAt", "deadlineRenegotiation"];
 		if ([raw, ...updates].some(value => isRecord(value) && deadlineKeys.some(key => key in value)))
 			return "The deadline belongs to the user. Todo operations cannot change the due time. Re-plan the work to fit the existing deadline.";
+		// Undeclared keys are otherwise dropped silently, so `{op:"init", tasks:[...]}`
+		// would fail as "missing list" without telling the model which key was wrong.
+		if (raw.op === "init" || raw.op === "append") {
+			const unknown = Object.keys(raw).filter(key => !TODO_FIELDS.has(key));
+			if (unknown.length > 0) {
+				const names = unknown.map(key => `"${key}"`).join(", ");
+				return `Invalid todo arguments: unknown field ${names}; ${raw.op === "init" ? INIT_SHAPE_HINT : 'append wants items: ["task", ...] and optional phase'}`;
+			}
+		}
 	}
 	const direct = todoSchema(raw);
 	if (!(direct instanceof type.errors)) return narrowTaskTarget(direct);
@@ -3013,6 +3106,8 @@ const STATUS_TO_MARKER: Record<TodoStatus, string> = {
 	abandoned: "-",
 	blocked: "!",
 };
+
+const TODO_CONTINUATION_INDENT = "  ";
 
 export function resolveTodoMarkdownPath(input: string, cwd: string): string {
 	const raw = normalizePathLikeInput(input) || "TODO.md";
@@ -3188,7 +3283,13 @@ export function phasesToMarkdown(phases: TodoPhase[], options: { metadata?: bool
 		for (const task of phases[i].tasks) {
 			// One base64url HTML comment keeps structured metadata hidden from rendered Markdown.
 			const metadata = withMetadata ? encodeTodoMetadata(task) : "";
-			out.push(`- [${STATUS_TO_MARKER[task.status]}] ${task.content}${metadata}`);
+			const [firstLine, ...continuations] = task.content.split("\n");
+			out.push(`- [${STATUS_TO_MARKER[task.status]}] ${firstLine}${metadata}`);
+			for (const line of continuations) {
+				// Escape heading/list prefixes and mark blank lines that belong to the task.
+				const escaped = line.replace(/^(\s*)(?=[#*+\\-]|$)/, "$1\\");
+				out.push(`${TODO_CONTINUATION_INDENT}${escaped}`);
+			}
 		}
 	}
 	return `${out.join("\n")}\n`;
@@ -3242,6 +3343,10 @@ export function preserveTodoMetadata(
 	}));
 }
 
+const TODO_HEADING_PATTERN = /^#{1,6}\s+(.+?)\s*$/;
+// Some editors and Markdown serializers escape the checkbox brackets.
+const TODO_CHECKBOX_PATTERN = /^[-*+]\s*\\?\[(.?)\\?\](?:\s(.*))?$/s;
+
 /** Parse a Markdown checklist back into todo phases. */
 export function markdownToPhases(md: string): { phases: TodoPhase[]; errors: string[] } {
 	const errors: string[] = [];
@@ -3255,66 +3360,87 @@ export function markdownToPhases(md: string): { phases: TodoPhase[]; errors: str
 		const trimmed = raw.trim();
 		if (!trimmed) continue;
 
-		const headingMatch = /^#{1,6}\s+(.+?)\s*$/.exec(trimmed);
+		const headingMatch = TODO_HEADING_PATTERN.exec(trimmed);
 		if (headingMatch) {
 			currentPhase = { name: headingMatch[1].trim(), tasks: [] };
 			phases.push(currentPhase);
 			continue;
 		}
 
-		// Tolerate backslash-escaped brackets (`- \[x\]`): some editors and
-		// markdown serializers escape `[` (and `]`) when round-tripping, yet the
-		// line still renders as a normal `[x]` checkbox. Accept either form.
-		const taskMatch = /^[-*+]\s*\\?\[(.?)\\?\]\s+(.+?)\s*$/.exec(trimmed);
-		if (taskMatch) {
-			if (!currentPhase) {
-				currentPhase = { name: "Todos", tasks: [] };
-				phases.push(currentPhase);
-			}
-			const marker = taskMatch[1];
-			const status = MARKER_TO_STATUS[marker];
-			if (!status) {
-				errors.push(`Line ${lineNum + 1}: unknown status marker "[${marker}]" (use [ ], [x], [/], [-], [!])`);
-				continue;
-			}
-			const rawContent = taskMatch[2].trim();
-			const metadataMatch = TODO_METADATA_COMMENT.exec(rawContent);
-			let content = rawContent;
-			let metadata: TodoMarkdownMetadata = {};
-			if (metadataMatch) {
-				content = rawContent.slice(0, metadataMatch.index).trim();
-				try {
-					metadata = decodeTodoMetadata(metadataMatch[1]);
-				} catch (error) {
-					errors.push(`Line ${lineNum + 1}: ${error instanceof Error ? error.message : "invalid todo metadata"}`);
-					currentPhase.tasks.push({ content: rawContent, status });
-					continue;
-				}
-			}
-			const blockerMatch = /^(.*?)\s*<!--\s*blocker:\s*(.*?)\s*-->$/.exec(content);
-			if (status === "blocked" && blockerMatch) content = blockerMatch[1].trim();
-			const task: TodoItem = { content, status };
-			if (status === "blocked") {
-				const blocker = metadata.blocker ?? blockerMatch?.[2].trim();
-				if (blocker !== undefined) task.blocker = blocker;
-			}
-			if (metadata.details !== undefined) task.details = metadata.details;
-			if (metadata.notes !== undefined) task.notes = [...metadata.notes];
-			if (metadata.schedule !== undefined) task.schedule = structuredClone(metadata.schedule);
-			currentPhase.tasks.push(task);
+		const taskMatch = TODO_CHECKBOX_PATTERN.exec(raw.trimStart());
+		const taskLine = lineNum + 1;
+		if (!taskMatch) {
+			errors.push(`Line ${taskLine}: unrecognized syntax "${trimmed}"`);
 			continue;
 		}
 
-		errors.push(`Line ${lineNum + 1}: unrecognized syntax "${trimmed}"`);
+		const firstRaw = taskMatch[2] ?? "";
+		const metadataMatch = TODO_METADATA_COMMENT.exec(firstRaw.trim());
+		let firstContent = firstRaw.trim();
+		let metadata: TodoMarkdownMetadata = {};
+		let metadataError = false;
+		if (metadataMatch) {
+			firstContent = firstContent.slice(0, metadataMatch.index).trim();
+			try {
+				metadata = decodeTodoMetadata(metadataMatch[1]);
+			} catch (error) {
+				errors.push(`Line ${taskLine}: ${error instanceof Error ? error.message : "invalid todo metadata"}`);
+				metadataError = true;
+			}
+		}
+		const contentLines = [firstContent];
+		while (lines[lineNum + 1]?.startsWith(TODO_CONTINUATION_INDENT)) {
+			const line = lines[lineNum + 1].slice(TODO_CONTINUATION_INDENT.length);
+			// Preserve blank separators and indented headings and checkboxes.
+			const trimmedLine = line.trim();
+			if (!trimmedLine || TODO_HEADING_PATTERN.test(trimmedLine) || TODO_CHECKBOX_PATTERN.test(trimmedLine)) break;
+			contentLines.push(line.replace(/^(\s*)\\(?=[#*+\\-]|$)/, "$1"));
+			lineNum++;
+		}
+		let content = contentLines.length === 1 ? contentLines[0].trim() : contentLines.join("\n");
+		if (!content) {
+			errors.push(`Line ${taskLine}: unrecognized syntax "${trimmed}"`);
+			continue;
+		}
+		if (!currentPhase) {
+			currentPhase = { name: "Todos", tasks: [] };
+			phases.push(currentPhase);
+		}
+		const marker = taskMatch[1];
+		const status = MARKER_TO_STATUS[marker];
+		if (!status) {
+			errors.push(`Line ${taskLine}: unknown status marker "[${marker}]" (use [ ], [x], [/], [-], [!])`);
+			continue;
+		}
+		if (metadataError) {
+			currentPhase.tasks.push({ content: contentLines.length === 1 ? firstRaw.trim() : content, status });
+			continue;
+		}
+		const blockerMatch = /^(.*?)\s*<!--\s*blocker:\s*(.*?)\s*-->$/.exec(content);
+		if (status === "blocked" && blockerMatch) content = blockerMatch[1].trim();
+		const task: TodoItem = { content, status };
+		if (status === "blocked") {
+			const blocker = metadata.blocker ?? blockerMatch?.[2].trim();
+			if (blocker !== undefined) task.blocker = blocker;
+		}
+		if (metadata.details !== undefined) task.details = metadata.details;
+		if (metadata.notes !== undefined) task.notes = [...metadata.notes];
+		if (metadata.schedule !== undefined) task.schedule = structuredClone(metadata.schedule);
+		currentPhase.tasks.push(task);
 	}
 
 	normalizeInProgressTask(phases);
 	return { phases, errors };
 }
+/** The model-facing summary of a todo list (remaining items, then progress); imported foreign plans reuse it. */
+export function formatTodoSummary(phases: TodoPhase[], errors: string[], readOnly = false): string {
+	return formatSummary(phases, errors, undefined, readOnly);
+}
+
 function formatSummary(
 	phases: TodoPhase[],
 	errors: string[],
-	forecast: TodoPlanForecast,
+	forecast?: TodoPlanForecast,
 	readOnly = false,
 	now = Date.now(),
 	focusPhase?: string,
@@ -3347,7 +3473,7 @@ function formatSummary(
 	} else {
 		// The lead acts on the critical path first, so the open list says which rows are on it.
 		const critical = new Set(
-			forecast.rows.filter(row => row.criticalityKnown === true && row.critical).map(row => row.content),
+			forecast?.rows.filter(row => row.criticalityKnown === true && row.critical).map(row => row.content) ?? [],
 		);
 		lines.push(`Remaining items (${remainingTasks.length}${critical.size ? `, ${critical.size} critical` : ""}):`);
 		for (const task of remainingTasks) {
@@ -3394,10 +3520,12 @@ function formatSummary(
 		);
 		for (const task of blockedTasks) lines.push(`  - recover: ${task.content}`);
 	}
-	lines.push("", formatPlanForecast(forecast, now));
-	if (forecast.planningIssues.length > 0) {
-		lines.push(`Planning repairs required (${forecast.planningIssues.length}):`);
-		for (const issue of forecast.planningIssues) lines.push(`  - ${issue.task}: ${issue.message}`);
+	if (forecast) {
+		lines.push("", formatPlanForecast(forecast, now));
+		if (forecast.planningIssues.length > 0) {
+			lines.push(`Planning repairs required (${forecast.planningIssues.length}):`);
+			for (const issue of forecast.planningIssues) lines.push(`  - ${issue.task}: ${issue.message}`);
+		}
 	}
 	return lines.join("\n");
 }
@@ -3547,13 +3675,17 @@ function attachLiveTodoDetails(
 // Tool Class
 // =============================================================================
 
-export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolDetails> {
+export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolDetails>, FileTouchingTool {
 	static readonly #schema: TodoToolSchema<TodoSchema> = createTodoToolSchema(todoSchema);
 	readonly name = "todo";
 	#calibrationReady = getTodoPlanCalibrationStore()
 		.refresh()
 		.catch(error => logger.warn("Forecast calibration load failed", { error }));
 	readonly approval = "read" as const;
+	/** Touches no file: later edits and reads need not wait for it. */
+	touchedFiles(): readonly string[] {
+		return [];
+	}
 	readonly label = "Todo";
 	readonly summary = "Track structured todos and classify requirements";
 	readonly description: string;
@@ -3629,12 +3761,20 @@ export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolD
 	async execute(
 		_toolCallId: string,
 		params: TodoToolParamsType<TodoSchema>,
-		_signal?: AbortSignal,
+		signal?: AbortSignal,
 		_onUpdate?: AgentToolUpdateCallback<TodoToolDetails>,
-		_context?: AgentToolContext,
+		context?: AgentToolContext,
 	): Promise<AgentToolResult<TodoToolDetails>> {
+		if (!this.#validatingReviewClosure) {
+			// After every earlier call of the batch: each todo call rewrites the list the one before it left, and a
+			// backend's `apply` sees the work the calls before it did (a `done` after the command that finished it).
+			// It touches no file, so only later calls that follow every earlier call wait for it: this holds no other
+			// call up.
+			const earlier = earlierCalls(context, signal, everyCall);
+			if (earlier) await earlier;
+		}
 		const result = await artifactCwdScope.run(this.session.cwd, () =>
-			this.#executeTodo(_toolCallId, params, _signal, _onUpdate, _context),
+			this.#executeTodo(_toolCallId, params, signal, _onUpdate, context),
 		);
 		if (result.details?.op === "view" && this.session.sessionManager) {
 			const amendments = latestRequirementsFromSession(this.session.sessionManager).flatMap(requirement =>
@@ -3841,8 +3981,6 @@ export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolD
 			}
 			applyReviewClosures(updated, reviewClosures, now);
 		}
-		// An unsuccessful batch must neither commit an operation nor age out existing rows.
-		const failed = errors.length > 0;
 		const previousStatuses = new Map(
 			previousPhases.flatMap(phase => phase.tasks.map(task => [task.content, task.status] as const)),
 		);
@@ -3853,18 +3991,47 @@ export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolD
 					previousStatuses.get(task.content) !== task.status,
 			),
 		);
-		const archived = !readOnly && !failed && closesRow ? archiveTodoPhases(updated, now) : undefined;
-		const effective = archived?.phases ?? (failed ? previousPhases : updated);
+		const archived = !readOnly && errors.length === 0 && closesRow ? archiveTodoPhases(updated, now) : undefined;
+		const proposed = archived?.phases ?? updated;
+		let current = previousPhases;
+		let uncommitted: TodoToolDetails["uncommitted"];
+		if (op !== "view" && errors.length === 0 && !this.#validatingReviewClosure) {
+			const commit = () => this.session.setTodoPhases?.(proposed);
+			const asked = this.session.applyTodoChange?.(
+				{ op, previous: previousPhases, next: proposed },
+				commit,
+				_signal,
+			);
+			if (!asked) commit();
+			else {
+				// A decider that commits does so before returning, so awaiting a plain result adds no delay to the commit.
+				const outcome = await asked;
+				if (outcome.kind !== "committed") {
+					errors.push(outcome.message);
+					uncommitted = outcome.kind;
+					current = clonePhases(this.session.getTodoPhases?.() ?? []);
+				}
+			}
+		}
+		// An unsuccessful batch must neither commit an operation nor age out existing rows.
+		const failed = errors.length > 0;
+		const effective = failed ? current : proposed;
 		const archivedPhases = op === "init" && !failed ? [] : priorArchive;
-		const newArchive = archived?.archivedPhases ?? [];
+		const newArchive = !failed ? (archived?.archivedPhases ?? []) : [];
 		// A schedule rename changes titles, not statuses: content-keyed completion
 		// diffing must not report renamed closed rows as newly completed.
 		const completedTasks =
 			readOnly || failed || (op === "schedule" && !reviewClosures.length)
 				? []
 				: getCompletionTransitions(previousPhases, updated);
-		if (((!readOnly && !failed) || healedRows.length || healedEdges.length) && !this.#validatingReviewClosure)
+		if (
+			(failed || readOnly) &&
+			(healedRows.length || healedEdges.length) &&
+			!this.#validatingReviewClosure &&
+			!uncommitted
+		) {
 			this.session.setTodoPhases?.(effective);
+		}
 		const operation = !readOnly && !failed ? buildTodoOpPersistedEdit(op, entry, now) : undefined;
 		if (operation && healedRows.length) operation.healedSelfEdges = true;
 		if (operation && healedEdges.length) operation.healedDanglingEdges = true;
@@ -3949,6 +4116,7 @@ export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolD
 			effective,
 			forecast,
 		);
+		if (uncommitted) details.uncommitted = uncommitted;
 		const archiveSummary =
 			op === "init" && !failed
 				? getTodoArchiveSummaryFromEntries([], archiveEdit)
@@ -4134,7 +4302,7 @@ export class TodoTool implements AgentTool<TodoToolSchema<TodoSchema>, TodoToolD
 	}
 
 	/** #41's classify path, dispatched on raw args before the shared schema. The shared
-	 *  TodoOp union and TodoOperation in `@oh-my-pi/pi-tui/tools/todo` stay at base text;
+	 *  TodoOp union and TodoOperation in `./details/todo` stay at base text;
 	 *  only this tool's local TodoOp/todoSchema expose classify so the model can see the op. */
 	async #classify(
 		params: Record<string, unknown>,

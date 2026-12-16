@@ -1,34 +1,42 @@
-<task-result id="{{id}}" agent="{{agentName}}" status="{{status}}" duration="{{duration}}">
-{{#if truncated}}{{#if meta}}<meta lines="{{meta.lineCount}}" size="{{meta.charSize}}" />{{/if}}{{/if}}
-{{#if abortReason}}
-<abort-reason>{{abortReason}}{{#if resumable}} — the agent is still live with its full context; message it via `write agent://{{id}}` to resume instead of redoing the work.{{/if}}</abort-reason>
-{{/if}}
-{{#if error}}
+<task-result id="{{id}}" agent="{{agentName}}" status="{{status}}"{% if model %} model="{{model}}"{% endif %}{% if fallback %} fallback="true"{% endif %} duration="{{duration}}">
+{% if truncated %}{% if meta %}<meta lines="{{meta.lineCount}}" size="{{meta.charSize}}" />{% endif %}{% endif %}
+{% if abortReason %}
+<abort-reason>{{abortReason}}{% if resumable %} — the agent is still live with its full context; message it via `write agent://{{id}}` to resume instead of redoing the work.{% endif %}</abort-reason>
+{% endif %}
+{% if error %}
 <error>{{error}}</error>
-{{/if}}
-{{#if retainedBackgroundJobs}}
+{% endif %}
+{% if retainedBackgroundJobs %}
 <retained-background-jobs>
 {{retainedBackgroundJobs}}
 </retained-background-jobs>
-{{/if}}
-{{#if truncated}}
+{% endif %}
+{% if truncated %}
 <preview full-output="agent://{{id}}">
 {{preview}}
 </preview>
-{{else}}
+{% else %}
 <output>
 {{preview}}
 </output>
-{{/if}}
-{{#if abandonedJobIds}}
+{% endif %}
+{% if abandonedJobIds %}
 <warning>Terminal yield abandoned running processes: {{abandonedJobIds}}. Task cleanup cancels unfinished owner jobs.</warning>
-{{/if}}
-{{#if mergeSummary}}
+{% endif %}
+{% if handedOffJobs %}
+<handed-off-jobs>
+These jobs are now yours. Need a result? Use `wait`. To cancel, write empty `content` to `proc://<id>/kill`.
+{% for job in handedOffJobs %}
+- `{{job.id}}`: {{job.label}}; {% if job.observeOnly %}observe-only; {% endif %}{% if job.deadline %}deadline {{job.deadline}}{% else %}no deadline{% endif %}
+{% endfor %}
+</handed-off-jobs>
+{% endif %}
+{% if mergeSummary %}
 <merge-summary>
 {{mergeSummary}}
 </merge-summary>
-{{/if}}
-{{#if deconfliction}}
+{% endif %}
+{% if deconfliction %}
 <deconfliction>{{deconfliction}}</deconfliction>
-{{/if}}
+{% endif %}
 </task-result>

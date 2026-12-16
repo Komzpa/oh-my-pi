@@ -13,6 +13,7 @@ import { getSessionSlashCommands } from "../extensibility/extensions/get-command
 import type { ExtensionError, ExtensionMode, ExtensionUIContext } from "../extensibility/extensions/types";
 import { sendAgentMessageFromSession } from "../irc/messaging";
 import type { AgentSession } from "../session/agent-session";
+import { computeSessionContextBreakdownWithSavings } from "../session/context-usage-runtime";
 import { USER_INTERRUPT_LABEL } from "../session/messages";
 
 /** Action name for an extension-originated send failure. */
@@ -152,6 +153,9 @@ export async function initializeExtensions(session: AgentSession, options: Initi
 			getContextUsage: () => session.getContextUsage(),
 			getSystemPrompt: () => session.systemPrompt,
 			sendAgentMessage: (to, message) => sendAgentMessageFromSession(session, to, message),
+			getSkills: () => session.skills,
+			setSkillHidden: (name, hidden) => session.setSkillHidden(name, hidden),
+			getContextBreakdown: () => computeSessionContextBreakdownWithSavings(session),
 			runEphemeralTurn: args => session.runEphemeralTurn(args),
 			setSubagentFastMode: (id, enabled) => session.setSubagentFastMode(id, enabled),
 			compact: instructionsOrOptions => runExtensionCompact(session, instructionsOrOptions),

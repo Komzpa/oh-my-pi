@@ -9,7 +9,7 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { applyTodoExecutorObservation } from "@oh-my-pi/pi-coding-agent/tools/todo-executor";
 import agentRouter, { requestResourceScope } from "./agent_router";
 import { workerToolPreflight, type HostResourceProbes, type TestProcess } from "./dispatch_preflight";

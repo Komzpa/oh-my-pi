@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { dispatchStateEntries, readDispatchTodoPhases, todoStateEntries, updateTodoSchedule } from "./todo_dispatch";
 

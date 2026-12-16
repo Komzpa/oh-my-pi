@@ -91,7 +91,6 @@ describe("peer coordination", () => {
 			settings: Settings.isolated({
 				"task.peerAwareness": true,
 				"task.batch": batch,
-				"async.enabled": false,
 				"task.isolation.enabled": false,
 				"plan.enabled": false,
 			}),

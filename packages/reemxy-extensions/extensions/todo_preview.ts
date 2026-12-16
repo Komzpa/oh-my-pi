@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import type { TodoScheduleInput, TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput, TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 
 export const PREVIEW_ENTRY_TYPE = "todo-preview-visibility";
 export interface PreviewConfig {

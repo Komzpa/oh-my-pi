@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { applyTodoExecutorObservation, findRespawnOwnerRows } from "../../src/tools/todo-executor";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 it("persists a linked worker's profile, resolved model and actual lifecycle times on one row", () => {
 	const phases: TodoPhase[] = [

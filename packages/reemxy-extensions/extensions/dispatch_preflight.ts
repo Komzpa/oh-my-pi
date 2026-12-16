@@ -12,7 +12,7 @@ import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { restoringAgentIds } from "@oh-my-pi/pi-coding-agent/registry/restoring-agents";
 import { resolveToCwd } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
-import type { TodoScheduleInputTask, TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInputTask, TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { parseCommandArgs } from "@oh-my-pi/pi-coding-agent/utils/command-args";
 
 export function fileToolTargets(input: Record<string, unknown>): string[] {

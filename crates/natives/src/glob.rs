@@ -103,6 +103,11 @@ pub struct GlobOptions<'env> {
 	/// Include `node_modules` entries when the pattern does not explicitly
 	/// mention them.
 	pub include_node_modules: Option<bool>,
+	/// Glob patterns of files and directories to leave out, relative to `path`:
+	/// one without `/` matches at any depth (`*.test.ts`, `vendor`), a leading
+	/// `/` anchors it to `path` (`/vendor`); a matched directory is not
+	/// entered.
+	pub exclude:              Option<Vec<String>>,
 	/// Abort signal for cancelling the operation.
 	pub signal:               Option<Unknown<'env>>,
 	/// Timeout in milliseconds for the operation.
@@ -170,6 +175,7 @@ pub fn glob<'env>(
 		sort_by_mtime,
 		cache,
 		include_node_modules,
+		exclude,
 		timeout_ms,
 		signal,
 		filesystem,
@@ -185,7 +191,7 @@ pub fn glob<'env>(
 		include_node_modules,
 		max_scan_entries: max_scan_entries.map(u64::from),
 		max_scan_bytes: max_scan_bytes.map(u64::from),
-		exclude: exclude_globs.unwrap_or_default(),
+		exclude: exclude.into_iter().chain(exclude_globs).flatten().collect(),
 		walk: omp_xfs::walk::Options {
 			hidden: hidden.unwrap_or(false),
 			gitignore: gitignore.unwrap_or(true),

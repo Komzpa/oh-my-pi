@@ -6,8 +6,8 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "../src/tools/details/todo";
+import { forecastTodoPlan } from "../src/tools/todo-schedule";
 
 /**
  * Regression coverage for TodoTracker.#clonePhases: set/get must preserve blocker,

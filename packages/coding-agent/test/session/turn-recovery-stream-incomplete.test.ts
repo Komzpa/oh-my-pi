@@ -103,12 +103,13 @@ function recovery(
 		sessionMessageAlreadyPersisted: () => false,
 		setModelWithProviderSessionReset: () => failUnexpected("setModelWithProviderSessionReset"),
 		resolveActiveEditMode: () => failUnexpected("resolveActiveEditMode"),
-		syncAfterModelChange: () => failUnexpected("syncAfterModelChange"),
+		reconcileHead: () => failUnexpected("reconcileHead"),
+		forceHeadFold: () => failUnexpected("forceHeadFold"),
 		resetCurrentResponsesProviderSession: () => {},
 		maybeAutoRedeemReset: async () => ({ restored: false }),
 		runAutoCompaction: () => failUnexpected("runAutoCompaction"),
 		shakeForRequestBodyReadTimeout: async () => false,
-		withBashBranchTransition: operation => operation(),
+		withBranchTransition: operation => operation(),
 	};
 	return new TurnRecovery(host);
 }

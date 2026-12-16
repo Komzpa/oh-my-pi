@@ -2,7 +2,7 @@ import { TodoTool, archiveTodoPhases } from "../src/tools/todo";
 import { Settings } from "../src/config/settings";
 import type { ToolSession } from "../src/tools";
 import { expect, test } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 import { patchTodoSchedule } from "../src/session/todo-schedule-patch";
 
 test("legacy replay pins the parent delivery rather than losing its lineage", () => {

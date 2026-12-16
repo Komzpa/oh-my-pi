@@ -41,13 +41,12 @@ describe("instruction refresh at the model boundary", () => {
 						? [{ path: file, content: "original instruction\n" }]
 						: [];
 			const auth = await AuthStorage.create(dir.join("auth.db"));
-			if (route === "advisor") auth.keys.setRuntime("anthropic", "test-key");
+			auth.keys.setRuntime("anthropic", "test-key");
 			const registry = new ModelRegistry(auth, dir.join("models.yml"));
 			const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
 			const settings = Settings.isolated({
 				"instructionRefresh.enabled": route !== "disabled" && route !== "opt-in",
 				"instructionRefresh.subagentMinAgeMs": route === "mature-child" ? 0 : 300000,
-				"async.enabled": false,
 				"advisor.enabled": route === "advisor",
 				"marketplace.autoUpdate": "off",
 				"autolearn.enabled": false,

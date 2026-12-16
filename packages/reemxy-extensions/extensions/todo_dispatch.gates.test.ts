@@ -28,7 +28,7 @@ import {
   formatTaskForecast,
   forecastTodoPlan,
   type TodoScheduleInput,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import todoDispatch, { decideGateCall, decideTodoDispatch, parseTodoOverride, SPRINT_STATE_ENTRY_TYPE } from "./todo_dispatch";
 import * as dispatchModule from "./todo_dispatch";
 import { gateLocalityScenarios, gateReviewFinding, reviewFindingIds } from "./lead-gates.scenarios";

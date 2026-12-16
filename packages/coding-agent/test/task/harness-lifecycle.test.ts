@@ -11,8 +11,8 @@ import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import type { TaskParams } from "@oh-my-pi/pi-tui/tools/task";
+import type { TodoPhase } from "../../src/tools/details/todo";
+import type { TaskParams } from "../../src/task/task-details";
 
 const ROW = "Build source-bound evidence";
 const PRODUCER = "BuildEvidence";
@@ -92,7 +92,7 @@ test("failed producer admission must not rename a new QA role as another produce
 		const session = {
 			cwd: dir,
 			hasUI: false,
-			settings: Settings.isolated({ "async.enabled": false, "tools.approvalMode": "yolo" }),
+			settings: Settings.isolated({ "tools.approvalMode": "yolo" }),
 			getSessionFile: () => null,
 			getSessionSpawns: () => "*",
 			eventBus: bus,
@@ -139,7 +139,7 @@ test("constructing the SDK advisor toolset must not journal one worker activity 
 	const notes: Array<{ kind: string; data: unknown }> = [];
 	const primary = {
 		cwd: "/tmp/ugolyok-omp-regression-evidence-20261110/isolated-discovery-fixture",
-		settings: Settings.isolated({ "async.enabled": true }),
+		settings: Settings.isolated(),
 		eventBus: bus,
 		subagentEventBus: bus,
 		getSessionId: () => "primary",

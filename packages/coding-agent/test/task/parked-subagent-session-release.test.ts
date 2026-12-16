@@ -6,93 +6,34 @@
  * reviver that pins the disposed session leaks one full session graph per
  * spawned subagent.
  */
-import { afterEach, beforeEach, expect, it, vi } from "bun:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
+import { expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { DeveloperMessage, Message } from "@oh-my-pi/pi-ai";
 import { isPersistedSubagentElapsedNote } from "@oh-my-pi/pi-ai/utils/subagent-elapsed-note";
-import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
+import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { cfgContextPromotionEnabled } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { runSubagentFollowUpTurn, runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
-import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
+import { COLLECT_DEADLINE_MS, collected } from "../helpers/gc";
 import { localSession } from "../helpers/local-session";
+import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";
 
 const AGENT_ID = "ParkedRelease";
 const MOCK_API_SOURCE = "test/parked-subagent-session-release";
-// After earlier files warm the session code, JSC's optimizing-JIT worklist can
-// keep an object referenced by an in-flight compile reachable for a few seconds
-// (observed ~4 s locally, >8 s on loaded CI runners); collection is polled past
-// that window. A healthy release returns on the first poll that sees it collected,
-// so the deadline only bounds how long a real leak takes to fail.
-const COLLECT_DEADLINE_MS = 15_000;
 
-const ENV_KEYS = ["HOME", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"] as const;
-let savedEnv: Record<string, string | undefined> = {};
-let root: string;
-
-function restoreEnvValue(key: string, value: string | undefined): void {
-	if (value === undefined) {
-		delete process.env[key];
-		delete Bun.env[key];
-		return;
-	}
-	process.env[key] = value;
-	Bun.env[key] = value;
-}
-
-beforeEach(async () => {
-	savedEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
-	root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-parked-release-"));
-	const home = path.join(root, "home");
-	await fs.mkdir(home, { recursive: true });
-	restoreEnvValue("HOME", home);
-	vi.spyOn(os, "homedir").mockReturnValue(home);
-	setAgentDir(path.join(home, ".omp", "agent"));
-	AgentRegistry.resetGlobalForTests();
-	AgentLifecycleManager.resetGlobalForTests();
-	registerMockApi(MOCK_API_SOURCE);
-});
-
-afterEach(async () => {
-	await AgentLifecycleManager.global().dispose();
-	AgentLifecycleManager.resetGlobalForTests();
-	AgentRegistry.resetGlobalForTests();
-	unregisterCustomApis(MOCK_API_SOURCE);
-	vi.restoreAllMocks();
-	for (const key of ENV_KEYS) restoreEnvValue(key, savedEnv[key]);
-	__resetDirsFromEnvForTests();
-	// The subagent session opened agent.db and models.db under root; Windows cannot delete open files.
-	AgentStorage.close();
-	closeModelCache();
-	await removeWithRetries(root);
-});
+const workspace = useMockWorkspace("omp-parked-release-", MOCK_API_SOURCE);
 
 /** Kept out of the test body so no strong local binding outlives the capture. */
 function weakRefToLiveSession(id: string): WeakRef<AgentSession> {
 	const session = AgentRegistry.global().get(id)?.session;
 	if (!session) throw new Error(`subagent ${id} has no live session to observe`);
 	return new WeakRef(localSession(session));
-}
-
-async function collected(ref: WeakRef<object>, deadlineMs: number): Promise<boolean> {
-	const deadline = Date.now() + deadlineMs;
-	for (;;) {
-		Bun.gc(true);
-		if (ref.deref() === undefined) return true;
-		if (Date.now() > deadline) return false;
-		await Bun.sleep(100);
-	}
 }
 
 /** Makes a settings write in the live session's own overlay, then observes the overlay weakly (outside the test body). */
@@ -102,21 +43,23 @@ function writeAndObserveLiveSettings(id: string): WeakRef<Settings> {
 	return new WeakRef(session.settings);
 }
 
-/** Runs `AGENT_ID` to a finished keep-alive state; `release` drops the mock's session-bound recordings. */
+/**
+ * Runs `AGENT_ID` to a finished keep-alive state; `release` drops the mock's session-bound recordings.
+ * `offline` runs under `models.offline`, which installs a dispatch-model guard on the session spec.
+ */
 async function runKeptAliveSubagent(
-	checkpoints?: {
-		advanceClock(): void;
-		requests: Message[][];
-	},
-	invokedAt?: number,
+	opts: {
+		offline?: boolean;
+		checkpoints?: {
+			advanceClock(): void;
+			requests: Message[][];
+		};
+		invokedAt?: number;
+	} = {},
 ): Promise<{ release(): void; close(): void }> {
-	// Under the isolated HOME: project discovery walks up from cwd and stops at os.homedir(). On Windows
-	// os.tmpdir() lives under the real home, so a cwd outside the fake HOME would walk into the real
-	// ~/.omp and load the developer's installed plugins as project plugins.
-	const cwd = path.join(root, "home", "work");
-	const artifactsDir = path.join(root, "artifacts");
-	await fs.mkdir(cwd, { recursive: true });
-	await fs.mkdir(artifactsDir, { recursive: true });
+	const { checkpoints, invokedAt } = opts;
+	const cwd = workspace.join("home", "work");
+	const artifactsDir = workspace.join("artifacts");
 
 	const authStorage = createInMemoryAuthStorage();
 	authStorage.keys.setRuntime("mock", "test-key");
@@ -155,20 +98,15 @@ async function runKeptAliveSubagent(
 			modelOverride: "mock/mock-model",
 			authStorage,
 			modelRegistry,
-			settings: Settings.isolated({
-				// No TTL timer: the test parks explicitly through the same path the timer takes.
-				"task.agentIdleTtlMs": 0,
-				"async.enabled": false,
-				"compaction.enabled": false,
-				"retry.enabled": false,
+			settings: quietWorkerSettings({
 				"todo.enabled": false,
-				"todo.reminders": false,
-				"advisor.enabled": false,
 				modelRoles: { default: "mock/mock-model" },
+				...(opts.offline ? { "models.offline": true } : {}),
 			}),
 			enableLsp: false,
 			enableMCP: false,
 			enableIrc: false,
+			...(opts.offline ? { parentActiveProvider: "mock" } : {}),
 		});
 		expect(result.exitCode).toBe(0);
 	} catch (error) {
@@ -185,22 +123,29 @@ async function runKeptAliveSubagent(
 	};
 }
 
-it("releases a parked keep-alive subagent's session while the agent stays revivable", async () => {
-	const run = await runKeptAliveSubagent();
-	try {
-		const sessionRef = weakRefToLiveSession(AGENT_ID);
-		await AgentLifecycleManager.global().park(AGENT_ID);
-		expect(AgentRegistry.global().get(AGENT_ID)).toMatchObject({ status: "parked", session: null });
-		expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
+it.each([
+	{ name: "default", offline: false },
+	{ name: "models.offline dispatch guard", offline: true },
+])(
+	"releases a parked keep-alive subagent's session while the agent stays revivable ($name)",
+	async ({ offline }) => {
+		const run = await runKeptAliveSubagent({ offline });
+		try {
+			const sessionRef = weakRefToLiveSession(AGENT_ID);
+			await AgentLifecycleManager.global().park(AGENT_ID);
+			expect(AgentRegistry.global().get(AGENT_ID)).toMatchObject({ status: "parked", session: null });
+			expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
 
-		run.release();
-		expect(await collected(sessionRef, COLLECT_DEADLINE_MS)).toBe(true);
-		// Still adopted after collection: the release did not come from dropping the reviver.
-		expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
-	} finally {
-		run.close();
-	}
-}, 30_000);
+			run.release();
+			expect(await collected(sessionRef, COLLECT_DEADLINE_MS)).toBe(true);
+			// Still adopted after collection: the release did not come from dropping the reviver.
+			expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
+		} finally {
+			run.close();
+		}
+	},
+	30_000,
+);
 
 it("parks without retaining the run's settings overlay and revives with the settings it wrote", async () => {
 	const run = await runKeptAliveSubagent();
@@ -226,10 +171,12 @@ it("retains a five-minute checkpoint as a stable prefix across later tool reques
 	const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
 	const requests: Message[][] = [];
 	const run = await runKeptAliveSubagent({
-		advanceClock: () => {
-			now += 5 * 60_000;
+		checkpoints: {
+			advanceClock: () => {
+				now += 5 * 60_000;
+			},
+			requests,
 		},
-		requests,
 	});
 	try {
 		const assertRetained = () => {
@@ -286,13 +233,16 @@ it("redispatches an old assignment with a fresh persisted attempt checkpoint", a
 	const originalAssignmentStart = Date.now();
 	let now = originalAssignmentStart;
 	const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-	const first = await runKeptAliveSubagent(undefined, originalAssignmentStart);
+	const first = await runKeptAliveSubagent({ invokedAt: originalAssignmentStart });
 	try {
 		await AgentLifecycleManager.global().release(AGENT_ID);
 		first.release();
 		now += 8 * 24 * 60 * 60_000;
 		const requests: Message[][] = [];
-		const redispatched = await runKeptAliveSubagent({ requests, advanceClock: () => {} }, originalAssignmentStart);
+		const redispatched = await runKeptAliveSubagent({
+			checkpoints: { requests, advanceClock: () => {} },
+			invokedAt: originalAssignmentStart,
+		});
 		try {
 			const checkpoint = requests[0]!.filter(isPersistedSubagentElapsedNote).at(-1)!;
 			expect(checkpoint.timestamp).toBe(now);

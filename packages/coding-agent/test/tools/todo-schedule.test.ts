@@ -12,8 +12,8 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { forecastTodoPlan, getTodoPlanningIssues } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "../../src/tools/details/todo";
+import { forecastTodoPlan, getTodoPlanningIssues } from "../../src/tools/todo-schedule";
 
 function createHarness(initialPhases: TodoPhase[]) {
 	let phases = structuredClone(initialPhases);

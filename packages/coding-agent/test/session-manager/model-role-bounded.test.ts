@@ -9,13 +9,15 @@ test("model selection reads only the newest assigned role past temporary fallbac
 	manager.appendModelChange("test/model", "prewalk");
 	let decoded = 0;
 	const original = SessionEntryIndex.prototype.get;
-	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(
-		function (this: SessionEntryIndex, id, retain) {
-			read.mockClear();
-			decoded++;
-			return original.call(this, id, retain);
-		},
-	);
+	const read = spyOn(SessionEntryIndex.prototype, "get").mockImplementation(function (
+		this: SessionEntryIndex,
+		id,
+		retain,
+	) {
+		read.mockClear();
+		decoded++;
+		return original.call(this, id, retain);
+	});
 	try {
 		expect(manager.getLastModelChangeRole()).toBe("prewalk");
 		expect(decoded).toBe(1);

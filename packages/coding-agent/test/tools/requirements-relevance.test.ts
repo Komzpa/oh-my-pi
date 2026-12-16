@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import { SessionManager } from "../../src/session/session-manager";
 import { RequirementsLedgerRuntime } from "../../src/session/requirements-ledger-runtime";
 import {

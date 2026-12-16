@@ -15,7 +15,7 @@ import {
 } from "../../src/utils/requirement-artifact";
 
 import { getRequirementRowArtifact } from "../../src/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 useFastGitStatusCoordinator();
 

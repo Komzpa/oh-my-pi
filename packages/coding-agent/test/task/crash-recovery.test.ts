@@ -14,8 +14,8 @@ import { INTERRUPTED_TURN_ERROR } from "../../src/session/exit-diagnostics";
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import { applyToolProxy } from "../../src/extensibility/tool-proxy";
 import { Semaphore } from "@oh-my-pi/pi-coding-agent/task/parallel";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import type { SingleResult } from "@oh-my-pi/pi-tui/tools/task";
+import type { TodoPhase } from "../../src/tools/details/todo";
+import type { SingleResult } from "../../src/task/task-details";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 const zeroUsage = {

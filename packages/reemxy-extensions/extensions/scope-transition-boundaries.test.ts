@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "bun:test";
 import type { BeforeSubagentSpawnEvent, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { admitAssignedResources, requestResourceScope } from "./agent_router";
 import { workerToolPreflight } from "./dispatch_preflight";
 

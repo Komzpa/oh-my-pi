@@ -20,7 +20,7 @@ import { agentsThreadService } from "@oh-my-pi/pi-coding-agent/thread/services/a
 import { identityThreadService } from "@oh-my-pi/pi-coding-agent/thread/services/identity";
 import { SubagentWorker } from "@oh-my-pi/pi-coding-agent/thread/subagent-worker";
 import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import type { ScopeProbe, ScopeProbeGlobals } from "./fixtures/worker-scope-bridge";
 
 const cleanups: Array<() => unknown> = [];

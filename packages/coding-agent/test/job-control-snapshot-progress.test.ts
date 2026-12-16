@@ -4,8 +4,13 @@ import { AsyncJobManager } from "../src/async/job-manager";
 import type { ToolSession } from "../src/tools";
 import { Settings } from "../src/config/settings";
 import { WaitTool } from "../src/tools/wait";
-import { initTheme, theme } from "@oh-my-pi/pi-tui/theme";
-import { type CoordinationDetails, waitToolRenderer } from "@oh-my-pi/pi-tui/tools/wait";
+import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
+import type { CoordinationDetails } from "../src/tools/details/wait";
+import "../src/ui/styles/tools/wait";
+import { waitPresenter } from "../src/ui/tools/wait";
+import { ToolCall } from "../src/ui/transcript/tool-block";
+import { plainToolRows } from "./ui/tools/screens";
 
 it("snapshots keep live task progress for a running task job and drop malformed entries", async () => {
 	const gate = Promise.withResolvers<string>();
@@ -33,7 +38,7 @@ it("snapshots keep live task progress for a running task job and drop malformed 
 	try {
 		const [snapshot] = snapshotJobs(session, [job]);
 		expect(snapshot?.status).toBe("running");
-		expect(snapshot?.progress).toEqual([progress as never]);
+		expect((snapshot as { progress?: unknown })?.progress).toEqual([progress as never]);
 		expect(snapshot).toMatchObject({
 			agentUrlId: "Worker",
 			requests: 7,
@@ -56,7 +61,7 @@ it("snapshots keep live task progress for a running task job and drop malformed 
 		const bashId = manager.register("bash", "sleep", async () => gate.promise, { id: "Shell" });
 		const bash = manager.getJob(bashId)!;
 		bash.latestDetails = { progress: [progress] };
-		expect(snapshotJobs(session, [bash])[0]?.progress).toBeUndefined();
+		expect((snapshotJobs(session, [bash])[0] as { progress?: unknown })?.progress).toBeUndefined();
 	} finally {
 		gate.resolve("done");
 		await manager.dispose({ timeoutMs: 1_000 });
@@ -64,7 +69,6 @@ it("snapshots keep live task progress for a running task job and drop malformed 
 });
 
 it("real wait updates stream the canonical collision-resolved worker, then consume its final result once", async () => {
-	await initTheme();
 	const gate = Promise.withResolvers<string>();
 	const manager = new AsyncJobManager({ onJobComplete: () => {} });
 	const id = manager.register("task", "worker", async () => gate.promise, {
@@ -81,6 +85,7 @@ it("real wait updates stream the canonical collision-resolved worker, then consu
 		task: "canonical task",
 		recentTools: [],
 		recentOutput: ["canonical output"],
+		stage: "canonical stage",
 		lastIntent: "canonical intent",
 		toolCount: 0,
 		tokens: 0,
@@ -91,7 +96,16 @@ it("real wait updates stream the canonical collision-resolved worker, then consu
 		durationMs: 1,
 	};
 	job.latestDetails = {
-		progress: [{ ...progress, id: "Worker-2", lastIntent: "wrong worker", recentOutput: ["wrong output"] }, progress],
+		progress: [
+			{
+				...progress,
+				id: "Worker-2",
+				stage: "wrong stage",
+				lastIntent: "wrong worker",
+				recentOutput: ["wrong output"],
+			},
+			progress,
+		],
 	};
 	const session = {
 		asyncJobManager: manager,
@@ -113,16 +127,14 @@ it("real wait updates stream the canonical collision-resolved worker, then consu
 			contextTokens: 100,
 			contextWindow: 1000,
 		});
-		const component = waitToolRenderer.renderResult(
-			{ content: [{ type: "text", text: "" }], details },
-			{ expanded: false, isPartial: true },
-			theme,
-		);
-		const output = Bun.stripANSI(component.render(140).join("\n"));
-		expect(output).toContain("canonical intent");
-		expect(output).toContain("canonical output");
-		expect(output).not.toContain("wrong worker");
-		expect(output).not.toContain("wrong output");
+		const env = staticEnvironment(loadThemeSync("dark"));
+		const call = new ToolCall({ id: "wait-worker", name: "wait", presenter: waitPresenter });
+		call.setExecutionStarted();
+		call.setExpanded(true);
+		call.updateResult({ content: [{ type: "text", text: "" }], details }, true);
+		const output = plainToolRows(call, env, 140).join("\n");
+		expect(output).toContain("canonical stage");
+		expect(output).not.toContain("wrong stage");
 		gate.resolve("final report");
 		const result = await waiting;
 		expect(result.details?.jobs?.[0]?.resultText).toBe("final report");

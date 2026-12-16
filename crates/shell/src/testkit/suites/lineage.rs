@@ -81,7 +81,7 @@ fn drive(
 }
 
 const LABELED: Lineage =
-	Lineage { label: LABEL, detached: false, resource_scope: 0 };
+	Lineage { label: LABEL, detached: false, resource_scope: 0, unit: None };
 
 #[test]
 fn the_whole_subshell_tree_and_its_externals_carry_the_lineage() {

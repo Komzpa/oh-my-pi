@@ -1,7 +1,7 @@
 import { rowRequirementQuotes, requirementConflict } from "./requirement_quotes";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInput } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { selectBranchEntriesCooperatively } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
 import bindingBrief from "./plan-critic-binding.md" with { type: "text" };
 import brief from "./plan-critic.md" with { type: "text" };

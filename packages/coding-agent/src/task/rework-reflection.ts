@@ -1,5 +1,5 @@
 import type { ToolSession } from "..";
-import type { TodoReworkAttempt } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoReworkAttempt } from "../tools/todo-schedule";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { runSubagentFollowUpTurn } from "./executor";
 import type { StructuredSubagentResult } from "./structured-subagent";

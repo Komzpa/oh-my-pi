@@ -1,160 +1,184 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { Agent, type AgentMessage, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import { expect, it, spyOn } from "bun:test";
+import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { Message } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { removeSyncWithRetries, Snowflake, TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
+import { useSessionHarness } from "./helpers/agent-session-9";
 
-describe("AgentSession persistence-keys cache", () => {
-	let session: AgentSession;
-	let tempDir: string;
-	let sessionManager: SessionManager;
-	let authStorage: AuthStorage;
-	let authDir: TempDir;
-	let modelRegistry: ModelRegistry;
+const h = useSessionHarness({});
 
-	beforeAll(async () => {
-		authDir = TempDir.createSync("@pi-cache-auth-");
-		authStorage = await AuthStorage.create(authDir.join("auth.db"));
-		modelRegistry = new ModelRegistry(authStorage, authDir.join("models.yml"));
-	});
+function setup() {
+	const sessionManager = SessionManager.create(h.dir.path(), h.dir.path());
+	const { session } = h.create({ sessionManager, settings: {}, systemPrompt: [] });
+	session.subscribe(() => {});
+	return {
+		session,
+		sessionManager,
+		/** Emit `message_end` for `message`, let persistence settle, and return the branch's message entries. */
+		async persist(message: Message) {
+			session.agent.emitExternalEvent({ type: "message_end", message });
+			await sessionManager.flush();
+			for (let i = 0; i < 5; i++) await Promise.resolve();
+			return sessionManager.getBranch().filter(e => e.type === "message");
+		},
+	};
+}
 
-	afterAll(() => {
-		authStorage.close();
-		authDir.removeSync();
-	});
+const user = (text: string, timestamp: number): Message => ({
+	role: "user",
+	content: [{ type: "text", text }],
+	timestamp,
+});
 
-	beforeEach(() => {
-		tempDir = path.join(os.tmpdir(), `pi-cache-test-${Snowflake.next()}`);
-		fs.mkdirSync(tempDir, { recursive: true });
+it("does not duplicate a message on re-persist attempts", async () => {
+	const { persist } = setup();
+	const msg = user("Hello cache", 1000);
+	expect(await persist(msg)).toHaveLength(1);
+	expect(await persist(msg)).toHaveLength(1);
+});
 
-		const tools: AgentTool[] = [];
-		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
-		if (!model) {
-			throw new Error("bundled model claude-sonnet-4-5 not found");
+it("caches missing-key checks across a growing branch", async () => {
+	const { sessionManager, persist } = setup();
+	const iterateBranch = spyOn(sessionManager, "iterateBranch");
+	for (let i = 0; i < 25; i++) await persist(user(`Cache perf ${i}`, 2000 + i));
+	expect(iterateBranch.mock.calls.length).toBeLessThanOrEqual(1);
+	iterateBranch.mockRestore();
+	expect(sessionManager.getBranch().filter(e => e.type === "message")).toHaveLength(25);
+});
+
+it("reads only new entries when other entries land between messages", async () => {
+	const { sessionManager, persist } = setup();
+	const iterateBranch = spyOn(sessionManager, "iterateBranch");
+	try {
+		for (let i = 0; i < 25; i++) {
+			sessionManager.appendCustomEntry("cache-test", { i });
+			await persist(user(`Interleaved ${i}`, 3000 + i));
 		}
-		const agent = new Agent({
-			getApiKey: () => "fake-key",
-			initialState: { model, systemPrompt: [], tools },
-		});
+		expect(iterateBranch.mock.calls.length).toBeLessThanOrEqual(1);
+	} finally {
+		iterateBranch.mockRestore();
+	}
+	expect(sessionManager.getBranch().filter(e => e.type === "message")).toHaveLength(25);
+});
 
-		sessionManager = SessionManager.create(tempDir, tempDir);
+it("does not duplicate a message another writer appended after the keys were read", async () => {
+	const { session, sessionManager, persist } = setup();
+	const first = user("First", 4000);
+	await persist(first);
 
-		session = new AgentSession({
-			agent,
+	const direct = user("Direct", 4001);
+	sessionManager.appendCustomEntry("cache-test", {});
+	sessionManager.appendMessage(direct);
+	session.agent.emitExternalEvent({ type: "message_end", message: direct });
+	await sessionManager.flush();
+	for (let i = 0; i < 5; i++) await Promise.resolve();
+
+	const entries = sessionManager.getBranch().filter(e => e.type === "message");
+	expect(entries.map(entry => entry.message)).toEqual([first, direct]);
+});
+
+it("does not duplicate a message whose persisted identity was edited in place", async () => {
+	const { session, sessionManager, persist } = setup();
+	const message = user("Edited", 101);
+	const initial = await persist(message);
+	const persisted = initial.find(entry => entry.type === "message");
+	if (persisted?.type !== "message") throw new Error("Missing persisted message");
+
+	for (const [timestamp, moveLeaf] of [
+		[102, true],
+		[103, false],
+	] as const) {
+		persisted.message.timestamp = timestamp;
+		sessionManager.updateEntry(persisted);
+		if (moveLeaf) sessionManager.appendCustomEntry("cache-test", {});
+		session.agent.emitExternalEvent({ type: "message_end", message: { ...message, timestamp } });
+		await sessionManager.flush();
+		for (let i = 0; i < 5; i++) await Promise.resolve();
+	}
+
+	const entries = sessionManager.getBranch().filter(entry => entry.type === "message");
+	expect(entries.map(entry => entry.message.timestamp)).toEqual([103]);
+});
+
+it("persists a mid-run turn whose key was superseded by two announced identity edits", async () => {
+	const sessionManager = SessionManager.inMemory(h.dir.path());
+	const model = getBundledModel("anthropic", "claude-sonnet-4-5");
+	if (!model) throw new Error("Missing bundled model");
+	let networkAttempts = 0;
+	const setOnTurnEnd = spyOn(Agent.prototype, "setOnTurnEnd");
+	try {
+		const { session, agent } = h.create({
+			model,
+			streamFn: () => {
+				networkAttempts++;
+				throw new Error("Unexpected provider request");
+			},
 			sessionManager,
-			settings: Settings.isolated(),
-			modelRegistry,
+			settings: {
+				"compaction.enabled": true,
+				"compaction.midTurnEnabled": true,
+				"compaction.asyncEnabled": false,
+				"compaction.idleEnabled": false,
+				"compaction.autoContinue": false,
+				"compaction.thresholdTokens": 100,
+				"compaction.keepRecentTokens": 100_000,
+				"contextPromotion.enabled": false,
+			},
+			systemPrompt: [],
 		});
-
+		const onTurnEnd = setOnTurnEnd.mock.calls[0]?.[0];
+		if (!onTurnEnd) throw new Error("Missing turn-end callback");
 		session.subscribe(() => {});
-	});
-
-	afterEach(async () => {
-		if (session) {
-			await session.dispose();
-		}
-		if (fs.existsSync(tempDir)) {
-			removeSyncWithRetries(tempDir);
-		}
-	});
-
-	it("does not duplicate a message on re-persist attempts", async () => {
-		const msg: AgentMessage = { role: "user", content: [{ type: "text", text: "Hello cache" }], timestamp: 1000 };
-
-		session.agent.emitExternalEvent({ type: "message_end", message: msg });
-		await sessionManager.flush();
-		for (let i = 0; i < 5; i++) {
-			await Promise.resolve();
-		}
-
-		const count1 = sessionManager.getBranch().filter(e => e.type === "message").length;
-		expect(count1).toBe(1);
-
-		// Re-emit should be ignored due to cache
-		session.agent.emitExternalEvent({ type: "message_end", message: msg });
-		await sessionManager.flush();
-		for (let i = 0; i < 5; i++) {
-			await Promise.resolve();
-		}
-
-		const count2 = sessionManager.getBranch().filter(e => e.type === "message").length;
-		expect(count2).toBe(1);
-	});
-
-	it("caches missing-key checks across a growing branch", async () => {
-		const getBranch = spyOn(sessionManager, "iterateBranch");
-
-		try {
-			for (let i = 0; i < 25; i++) {
-				const msg: AgentMessage = {
-					role: "user",
-					content: [{ type: "text", text: `Cache perf ${i}` }],
-					timestamp: 2000 + i,
-				};
-				session.agent.emitExternalEvent({ type: "message_end", message: msg });
-				await sessionManager.flush();
-				for (let spin = 0; spin < 5; spin++) {
-					await Promise.resolve();
-				}
-			}
-
-			expect(getBranch.mock.calls.length).toBeLessThanOrEqual(1);
-		} finally {
-			getBranch.mockRestore();
-		}
-
-		const entries = sessionManager.getBranch().filter(e => e.type === "message");
-		expect(entries.length).toBe(25);
-	});
-
-	it("reflects the NEW branch after a rewind (stale cache would wrongly skip)", async () => {
-		// 1. Send first message (assistant)
-		const msg1: AssistantMessage = createAssistantMessage("Msg 1");
-		session.agent.emitExternalEvent({ type: "message_end", message: msg1 });
+		const original = { ...createAssistantMessage("Original"), timestamp: 101 };
+		agent.emitExternalEvent({ type: "message_end", message: original });
 		await sessionManager.flush();
 		for (let i = 0; i < 5; i++) await Promise.resolve();
-
-		// 2. Send second message (user)
-		const msg2: AgentMessage = { role: "user", content: [{ type: "text", text: "Msg 2" }], timestamp: 1002 };
-		session.agent.emitExternalEvent({ type: "message_end", message: msg2 });
+		const persisted = sessionManager.getBranch().find(entry => entry.type === "message");
+		if (persisted?.type !== "message") throw new Error("Missing persisted message");
+		persisted.message.timestamp = 102;
+		sessionManager.updateEntry(persisted);
+		agent.emitExternalEvent({
+			type: "message_end",
+			message: { role: "user", content: "Catch up the memo", timestamp: 201 },
+		});
 		await sessionManager.flush();
 		for (let i = 0; i < 5; i++) await Promise.resolve();
+		persisted.message.timestamp = 103;
+		sessionManager.updateEntry(persisted);
+		sessionManager.appendCustomEntry("cache-test", {});
+		const current = { ...createAssistantMessage("Missing turn"), timestamp: 102 };
+		current.usage.input = 200_000;
+		agent.replaceMessages([current]);
+		await onTurnEnd(agent.state.messages, undefined, {
+			message: current,
+			toolResults: [],
+			willContinue: true,
+		});
+		expect(
+			sessionManager
+				.getBranch()
+				.filter(entry => entry.type === "message" && entry.message.role === "assistant")
+				.map(entry => entry.type === "message" && entry.message.timestamp),
+		).toEqual([103, 102]);
+		expect(networkAttempts).toBe(0);
+	} finally {
+		setOnTurnEnd.mockRestore();
+	}
+});
 
-		let entries = sessionManager.getBranch().filter(e => e.type === "message");
-		expect(entries.length).toBe(2);
+it("reflects the NEW branch after a rewind (stale cache would wrongly skip)", async () => {
+	const { session, sessionManager, persist } = setup();
+	await persist(createAssistantMessage("Msg 1"));
+	const msg2 = user("Msg 2", 1002);
+	const entries = await persist(msg2);
+	expect(entries).toHaveLength(2);
 
-		// 3. Rewind to msg1 (by navigating to the assistant message msg1)
-		// This sets the leaf exactly to msg1.
-		const msg1EntryId = entries[0].id;
-		const navResult = await session.navigateTree(msg1EntryId, { summarize: false });
-		expect(navResult.cancelled).toBe(false);
+	expect((await session.navigateTree(entries[0].id, { summarize: false })).cancelled).toBe(false);
+	await sessionManager.flush();
+	const rewound = sessionManager.getBranch().filter(e => e.type === "message");
+	expect(rewound.map(e => e.message.role)).toEqual(["assistant"]);
 
-		await sessionManager.flush();
-		for (let i = 0; i < 5; i++) await Promise.resolve();
-
-		// Confirm rewind occurred (only msg1 remains)
-		entries = sessionManager.getBranch().filter(e => e.type === "message");
-		expect(entries.length).toBe(1);
-		expect(entries[0].message.role).toBe("assistant");
-
-		// 4. Send msg2 AGAIN
-		// If cache wasn't invalidated on rewind, it remembers msg2 and wrongly skips it.
-		session.agent.emitExternalEvent({ type: "message_end", message: msg2 });
-		await sessionManager.flush();
-		for (let i = 0; i < 5; i++) await Promise.resolve();
-
-		// Cache must be invalidated, so the re-persist succeeds.
-		entries = sessionManager.getBranch().filter(e => e.type === "message");
-		expect(entries.length).toBe(2);
-		expect(entries[1].message.role).toBe("user");
-	});
+	// A cache not invalidated on rewind would remember msg2 and skip it.
+	expect((await persist(msg2)).map(e => e.message.role)).toEqual(["assistant", "user"]);
 });

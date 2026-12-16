@@ -12,26 +12,44 @@ import {
 	sanitizeSchemaForStrictMode,
 	tryEnforceStrictSchema,
 } from "@oh-my-pi/pi-ai/utils/schema";
-import { isRecord, prompt, sanitizeText, untilAborted } from "@oh-my-pi/pi-utils";
-import { formatDuration, PREVIEW_LIMITS, previewLine } from "@oh-my-pi/pi-tui/render/render-utils";
-import type { AbandonedJob } from "@oh-my-pi/pi-tui/tools/task";
-import { getActiveEvalJobId } from "../eval/speculation/runtime-context";
+import {
+	formatDuration,
+	errorMessage as getErrorMessage,
+	isRecord,
+	jsonContainerEnd,
+	prompt,
+	sanitizeText,
+	tryParseJson,
+	untilAborted,
+} from "@oh-my-pi/pi-utils";
+import { previewLine } from "../utils/render-utils";
+import type { AbandonedJob } from "../task/task-details";
+import { getActiveEvalJobId } from "../eval/js/tool-bridge";
 import { hasLiveOwnedService, listServicesTolerant, stopService } from "../launch/services";
 import yieldWrongKeyTemplate from "../prompts/tools/yield-wrong-key.md" with { type: "text" };
 import yieldSiblingCallsMessage from "../prompts/tools/yield-sibling-calls.md" with { type: "text" };
 import yieldDescription from "../prompts/tools/yield.md" with { type: "text" };
 import yieldDataErrorConflictMessage from "../prompts/tools/yield-data-error-conflict.md" with { type: "text" };
+import yieldMalformedJsonHint from "../prompts/tools/yield-malformed-json-hint.md" with { type: "text" };
+import yieldSchemaOverriddenReply from "../prompts/tools/yield-schema-overridden.md" with { type: "text" };
+import yieldSchemaRetryHint from "../prompts/tools/yield-schema-retry-hint.md" with { type: "text" };
+import { isLocalAgentSession } from "../session/agent-session-handle";
 import { subprocessToolRegistry } from "../task/subprocess-tool-registry";
 import type { WorkPoolYieldItem } from "../task/workpool-yield";
+import type { YieldItem } from "../task/task-details";
+import { endsRunOnYield, isYieldType, yieldItem } from "../task/yield-sections";
 import type { ToolSession } from ".";
+import { earlierCalls, everyCall } from "./earlier-calls";
 import { buildOutputValidator, formatAllValidationIssues } from "./output-schema-validator";
 import yieldAlreadySubmittedMessage from "../prompts/tools/yield-already-submitted.md" with { type: "text" };
 import yieldResultNeedsDataTemplate from "../prompts/tools/yield-result-needs-data.md" with { type: "text" };
 import yieldRunningProcessesTemplate from "../prompts/tools/yield-running-processes.md" with { type: "text" };
 import yieldServicesUnverifiedTemplate from "../prompts/tools/yield-services-unverified.md" with { type: "text" };
 
+const RUNNING_COMMAND_WIDTH = 120;
+
 function previewRunningCommand(command: string): string {
-	return previewLine(sanitizeText(command), PREVIEW_LIMITS.RUNNING_COMMAND_WIDTH);
+	return previewLine(sanitizeText(command), RUNNING_COMMAND_WIDTH);
 }
 
 const YIELD_FORMAT_HINT = 'Submit success as {"data":<your output>} or failure as {"error":"message"}.';
@@ -120,13 +138,6 @@ const yieldTypeSchema: Record<string, unknown> = {
 		"Optional result type. A non-empty string array labels an incremental section; a string is terminal and, without data, finalizes the submitted sections.",
 };
 
-function isYieldType(value: unknown): value is string | string[] {
-	return (
-		typeof value === "string" ||
-		(Array.isArray(value) && value.length > 0 && value.every(item => typeof item === "string"))
-	);
-}
-
 function parseYieldType(value: unknown): string | string[] | undefined {
 	// Strict-mode providers (OpenAI/Codex) make the optional `type` property
 	// required+nullable, so an untyped final yield arrives as `type: null`.
@@ -139,12 +150,35 @@ function parseYieldType(value: unknown): string | string[] | undefined {
  * so decoded `null`/`false` stay distinguishable from a parse error.
  * Runs only after raw validation already failed, and the caller adopts the
  * value only if it revalidates. */
-function parseJsonEncodedValue(value: string): { parsed: true; value: unknown } | { parsed: false } {
+function parseJsonEncodedValue(value: string): { parsed: true; value: unknown } | { parsed: false; error: unknown } {
 	try {
 		return { parsed: true, value: JSON.parse(value) };
-	} catch {
-		return { parsed: false };
+	} catch (error) {
+		return { parsed: false, error };
 	}
+}
+
+function renderMalformedJsonHint(value: string, error: unknown, expectedTypes: readonly string[] | undefined): string {
+	const start = value.search(/\S/);
+	const first = value[start];
+	if (first !== "{" && first !== "[") return "";
+
+	const end = jsonContainerEnd(value, start);
+	let trailingPreview: string | undefined;
+	// Parse the balanced prefix only to report what trails it; never adopt it as the payload.
+	if (end !== -1 && end < value.length && tryParseJson(value.slice(0, end)) !== null) {
+		const previewEnd = end + 32;
+		trailingPreview = `${JSON.stringify(value.slice(end, previewEnd))}${previewEnd < value.length ? "…" : ""}`;
+	}
+	const shape = first === "{" ? "object" : "array";
+	const expectedShape =
+		expectedTypes && (expectedTypes.includes(shape) ? shape : shape === "object" ? "array" : "object");
+	return prompt.render(yieldMalformedJsonHint, {
+		expectedShape,
+		trailingOffset: end,
+		trailingPreview,
+		parseError: trailingPreview === undefined ? getErrorMessage(error) : undefined,
+	});
 }
 
 /**
@@ -259,27 +293,27 @@ function withSectionVariants(dataSchema: Record<string, unknown>): Record<string
 	return description !== undefined ? { description, anyOf: branches } : { anyOf: branches };
 }
 
-function wrapWorkPoolYieldParameters(
-	items: readonly WorkPoolYieldItem[],
-	deconfliction?: unknown,
-): Record<string, unknown> {
-	return {
-		type: "object",
-		additionalProperties: false,
-		description: "submit one workpool item outcome",
-		properties: {
-			...(deconfliction ? { deconfliction } : {}),
-			key: {
-				type: "integer",
-				minimum: 1,
-				description: "1-based workpool item number",
-			},
-			data: { description: "Self-contained outcome and evidence for this item" },
-			error: { type: "string", description: "Failure reason for this item" },
+/**
+ * A workpool worker's `yield` shape, for its whole life. Batch- and mode-independent on purpose: a
+ * retained worker runs many batches and idles between them, and a schema that changed with either
+ * rewrote the worker's whole conversation to its prompt cache. The batch message lists the valid
+ * numbers; {@link resolveWorkPoolYieldItem} enforces them, and a yield outside a batch is refused.
+ */
+const WORK_POOL_YIELD_PARAMETERS: Record<string, unknown> = {
+	type: "object",
+	additionalProperties: false,
+	description: "submit one workpool item outcome",
+	properties: {
+		key: {
+			type: "integer",
+			minimum: 1,
+			description: "1-based number of an item in the current workpool batch",
 		},
-		required: ["key"],
-	};
-}
+		data: { description: "Self-contained outcome and evidence for this item" },
+		error: { type: "string", description: "Failure reason for this item" },
+	},
+	required: ["key"],
+};
 
 function resolveWorkPoolYieldItem(items: readonly WorkPoolYieldItem[], value: unknown): WorkPoolYieldItem {
 	const item =
@@ -377,8 +411,9 @@ function isEmptyResultData(value: unknown): boolean {
 }
 
 /**
- * Max consecutive schema-validation failures before the yield tool overrides validation
- * and lets non-conforming data through. The override is a safety net for schemas the
+ * Max consecutive schema-validation failures before the yield tool accepts non-conforming data.
+ * In strict mode the data is recorded and the run fails with a schema violation at finalize;
+ * otherwise validation is overridden. The override is a safety net for schemas the
  * JTD→JSON-Schema converter cannot fully express; it should not be reached during normal
  * model retries. Three matches the existing "3 reminders" pattern elsewhere in the agent
  * runtime.
@@ -447,6 +482,8 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 	readonly #session: ToolSession;
 	readonly #parameters: TSchema;
 	readonly #deconflictionSchema: unknown;
+	/** A workpool worker: its `yield` is the pooled shape in and out of a batch (see {@link ToolSession.workPoolWorker}). */
+	readonly #workPoolWorker: boolean;
 	#workPoolBatchKey = "";
 	readonly #acceptedWorkPoolItems = new Set<string>();
 	readonly #workPoolReservations = new Map<string, WorkPoolReservation>();
@@ -455,19 +492,28 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 	readonly #deferredAcceptances = new Map<string, DeferredYieldAcceptance>();
 
 	get strict(): boolean {
-		return this.#workPoolItems().length === 0 && this.#schemaStrict;
+		return !this.#workPoolWorker && this.#schemaStrict;
 	}
 
 	get description(): string {
 		return prompt.render(yieldDescription, {
 			hasOutputSchema: this.#validate !== undefined,
-			workPoolItems: this.#workPoolItems().length > 0,
+			workPoolItems: this.#workPoolWorker,
 		});
 	}
 
+	/** One schema in and out of pooled mode; the executor enforces which fields each mode takes. */
 	get parameters(): TSchema {
-		const items = this.#workPoolItems();
-		return items.length > 0 ? wrapWorkPoolYieldParameters(items, this.#deconflictionSchema) : this.#parameters;
+		if (!this.#workPoolWorker) return this.#parameters;
+		return (this.#deconflictionSchema
+			? {
+					...WORK_POOL_YIELD_PARAMETERS,
+					properties: {
+						...(WORK_POOL_YIELD_PARAMETERS.properties as Record<string, unknown>),
+						deconfliction: this.#deconflictionSchema,
+					},
+				}
+			: WORK_POOL_YIELD_PARAMETERS) as unknown as TSchema;
 	}
 
 	constructor(session: ToolSession) {
@@ -572,6 +618,7 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 		}
 		this.#deconflictionSchema = (parameters.properties as Record<string, unknown>).deconfliction;
 		this.#parameters = parameters;
+		this.#workPoolWorker = session.workPoolWorker === true;
 	}
 
 	/**
@@ -788,17 +835,46 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 	async execute(
 		toolCallId: string,
 		params: unknown,
-		_signal?: AbortSignal,
+		signal?: AbortSignal,
 		_onUpdate?: AgentToolUpdateCallback<YieldDetails>,
-		_context?: AgentToolContext,
+		context?: AgentToolContext,
 	): Promise<AgentToolResult<YieldDetails>> {
+		signal?.throwIfAborted();
 		// Capture the run generation and listener identity at invocation start.
 		// An execute() that outlives its run (detached while awaiting
 		// #checkRunningJobs, then a new run resets and subscribes) must neither
 		// mutate the new run's accumulators nor notify its listeners on return.
 		const runGeneration = this.#turnStateGeneration;
 		const acceptedListeners = [...this.#acceptedResultListeners];
-		const result = await this.#execute(toolCallId, params, runGeneration, _signal, _context);
+		const result = await this.#execute(toolCallId, params, runGeneration, signal, context);
+		if (result.details && endsRunOnYield(result.details, this.#runEndsOnForcedYield())) {
+			// Returning this result can synchronously abort the batch in afterToolCall.
+			const earlier = earlierCalls(context, signal, everyCall);
+			if (earlier) {
+				const batch = this.#workPoolBatchKey;
+				try {
+					await earlier;
+					signal?.throwIfAborted();
+				} catch (error) {
+					// The reserved item was never delivered; a kept-alive worker can retry it.
+					if (batch && batch === this.#workPoolBatchKey && Array.isArray(result.details.type)) {
+						this.#acceptedWorkPoolItems.delete(result.details.type[0]);
+					}
+					if (runGeneration === this.#turnStateGeneration && this.#terminalResultCallId === toolCallId) {
+						this.#terminalResultCallId = undefined;
+					}
+					this.#releaseWorkPoolReservation(toolCallId);
+					throw error;
+				}
+			}
+		}
+		if (runGeneration === this.#turnStateGeneration && result.details) {
+			// A cancelled submission never breaks a streak of rejected attempts. An error
+			// report or data-less finalize ends the empty streak, but did not validate data.
+			this.#emptyResultFailures = 0;
+			if (result.details.status === "success" && result.details.data !== undefined)
+				this.#schemaValidationFailures = 0;
+		}
 		const deferred = this.#deferredAcceptances.get(toolCallId);
 		if (deferred) {
 			deferred.generation = runGeneration;
@@ -818,6 +894,13 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 			this.#releaseWorkPoolReservation(toolCallId);
 		}
 		return result;
+	}
+
+	/** True while the last reminder has pinned `toolChoice` to `yield`: the next accepted yield ends the run. */
+	#runEndsOnForcedYield(): boolean {
+		if (this.#finalResultForced) return true;
+		const owner = this.#session.getAgentSession?.();
+		return owner !== undefined && isLocalAgentSession(owner) && owner.forcedFinalYield;
 	}
 
 	async #execute(
@@ -841,6 +924,12 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 			if (!result.success) throw new Error(`${key}: ${formatAllValidationIssues(result.issues)}`);
 		}
 		const workPoolItems = this.#workPoolItems();
+		assertSupportedRootFields(this.parameters, raw);
+		if (this.#workPoolWorker && workPoolItems.length === 0) {
+			throw new Error(
+				"No workpool batch is active, so there is no item to submit; nothing was submitted. Wait for the next batch message.",
+			);
+		}
 		let workPoolItemId: string | undefined;
 		let yieldType: string | string[] | undefined;
 		// Strict-mode providers send omitted optionals as `null`; treat it as absent.
@@ -924,10 +1013,8 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 			!isIncremental &&
 			this.#hasIncrementalSections;
 		if (errorMessage === undefined && data === undefined && !finalizesSections) {
-			this.#emptyResultFailures++;
-			if (this.#emptyResultFailures > MAX_EMPTY_RESULT_RETRIES) {
-				const attemptCount = this.#emptyResultFailures;
-				this.#emptyResultFailures = 0;
+			if (this.#emptyResultFailures >= MAX_EMPTY_RESULT_RETRIES) {
+				const attemptCount = this.#emptyResultFailures + 1;
 				const error = `yield result stayed empty after ${attemptCount} consecutive attempt(s); aborting child instead of retrying forever. ${YIELD_FORMAT_HINT}`;
 				const abandonedJobs =
 					workPoolItems.length === 0 && !isIncremental
@@ -944,6 +1031,7 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 					},
 				};
 			}
+			this.#emptyResultFailures++;
 			const remaining = MAX_EMPTY_RESULT_RETRIES - this.#emptyResultFailures;
 			if (!isIncremental && workPoolItems.length === 0) {
 				// The answer under a stray top-level key (`result`, `output`, …) or a bare terminal
@@ -968,7 +1056,7 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 			const reason = isIncremental
 				? `Section ${formatYieldLabels(yieldType as string[])} carries no \`data\`.`
 				: yieldType !== undefined
-					? "A data-less `type` only finalizes previously submitted sections, and none were submitted."
+					? "A data-less `type` only finalizes sections submitted since the last complete result (if any), and there are none. Send the result in `data`."
 					: "yield must contain either `data` or `error`.";
 			throw new Error(`${reason} ${YIELD_FORMAT_HINT} Empty result retries remaining before abort: ${remaining}.`);
 		}
@@ -977,94 +1065,43 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 		if (workPoolItemId !== undefined && errorMessage !== undefined) data = { error: errorMessage };
 		let schemaValidationOverridden = false;
 		let schemaValidationFailureCount = 0;
-		// A terminal `type: "result"` yield is the run's answer, so it must carry
-		// it in `data`. Without this, a data-less or explicitly empty (`""`, `{}`,
-		// `[]`) result is accepted as completed with an empty result and the real
-		// answer — e.g. a verdict table left in assistant text — is lost with no
-		// retry. Bounce it in-band so the model resubmits with the payload.
-		// Untouched: error yields (`type: "error"` takes the aborted path),
-		// incremental sections, workpool items, and a data-less close of
-		// accumulated sections.
+		const strict = this.#session.outputSchemaMode === "strict";
 		if (
 			status === "success" &&
 			!isIncremental &&
 			workPoolItems.length === 0 &&
-			(yieldType === "result" || (typeof yieldType === "string" && data !== undefined)) &&
+			data !== undefined &&
 			this.#isEmptyTerminalData(data)
 		) {
-			const closesIncrementalFlow = data === undefined && this.#hasIncrementalSections;
-			if (!closesIncrementalFlow) {
-				this.#emptyResultFailures++;
-				if (this.#emptyResultFailures > MAX_EMPTY_RESULT_RETRIES) {
-					const attemptCount = this.#emptyResultFailures;
-					this.#emptyResultFailures = 0;
-					const error = `yield result stayed empty after ${attemptCount} consecutive attempt(s); aborting child instead of retrying forever. ${YIELD_FORMAT_HINT}`;
-					const abandonedJobs = await this.#claimTerminalResult(toolCallId, runGeneration, _signal);
-					return {
-						content: [{ type: "text", text: `Task aborted: ${error}` }],
-						details: {
-							data: undefined,
-							status: "aborted",
-							error,
-							type: yieldType,
-							abandonedJobs,
-						},
-					};
-				}
-				const remaining = MAX_EMPTY_RESULT_RETRIES - this.#emptyResultFailures;
+			if (this.#emptyResultFailures >= MAX_EMPTY_RESULT_RETRIES) {
+				const attemptCount = this.#emptyResultFailures + 1;
+				this.#emptyResultFailures = 0;
+				const error = `yield result stayed empty after ${attemptCount} consecutive attempt(s); aborting child instead of retrying forever. ${YIELD_FORMAT_HINT}`;
+				const abandonedJobs = await this.#claimTerminalResult(toolCallId, runGeneration, _signal);
+				return {
+					content: [{ type: "text", text: `Task aborted: ${error}` }],
+					details: {
+						data: undefined,
+						status: "aborted",
+						error,
+						type: yieldType,
+						abandonedJobs,
+					},
+				};
+			}
+			this.#emptyResultFailures++;
+			const remaining = MAX_EMPTY_RESULT_RETRIES - this.#emptyResultFailures;
+			if (yieldType === undefined) {
 				throw new Error(
-					prompt.render(yieldResultNeedsDataTemplate, { formatHint: YIELD_FORMAT_HINT, remaining }).trim(),
+					prompt
+						.render(yieldWrongKeyTemplate, { strayKey: undefined, formatHint: YIELD_FORMAT_HINT, remaining })
+						.trim(),
 				);
 			}
+			throw new Error(
+				prompt.render(yieldResultNeedsDataTemplate, { formatHint: YIELD_FORMAT_HINT, remaining }).trim(),
+			);
 		}
-		// A success yield with no accumulated sections must carry its answer in `data`.
-		// A stray non-empty top-level key (`result`, `output`, `answer`) with `data`
-		// missing is the answer under the wrong key, so bounce it. An untyped yield whose `data` is explicitly
-		// empty bounces the same way the typed result does.
-		if (status === "success" && !isIncremental && workPoolItems.length === 0) {
-			const strayKey =
-				data === undefined
-					? Object.keys(raw).find(
-							key =>
-								key !== "type" &&
-								key !== "data" &&
-								key !== "error" &&
-								raw[key] !== null &&
-								!isEmptyResultData(raw[key]),
-						)
-					: undefined;
-			const emptyUntyped = yieldType === undefined && data !== undefined && this.#isEmptyTerminalData(data);
-			if (strayKey !== undefined || emptyUntyped) {
-				this.#emptyResultFailures++;
-				if (this.#emptyResultFailures > MAX_EMPTY_RESULT_RETRIES) {
-					const attemptCount = this.#emptyResultFailures;
-					this.#emptyResultFailures = 0;
-					const error = `yield result stayed empty after ${attemptCount} consecutive attempt(s); aborting child instead of retrying forever. ${YIELD_FORMAT_HINT}`;
-					const abandonedJobs = await this.#claimTerminalResult(toolCallId, runGeneration, _signal);
-					return {
-						content: [{ type: "text", text: `Task aborted: ${error}` }],
-						details: {
-							data: undefined,
-							status: "aborted",
-							error,
-							type: yieldType,
-							abandonedJobs,
-						},
-					};
-				}
-				const remaining = MAX_EMPTY_RESULT_RETRIES - this.#emptyResultFailures;
-				throw new Error(
-					prompt.render(yieldWrongKeyTemplate, { strayKey, formatHint: YIELD_FORMAT_HINT, remaining }).trim(),
-				);
-			}
-		}
-		// Root fields the schema does not declare are payload the model put beside
-		// `data`; refuse them rather than publish a reduced success (#16317). The wrong-key
-		// bounce above runs first: it owns the answer-under-a-stray-key case and its retry budget.
-		assertSupportedRootFields(
-			workPoolItems.length > 0 ? wrapWorkPoolYieldParameters(workPoolItems) : this.#parameters,
-			raw,
-		);
 		// Unknown incremental labels are a hard contract mismatch with the closed caller
 		// schema: `type: ["findings"], data: {}` would otherwise be accepted as a
 		// section the assembled result can never carry, then a sibling
@@ -1099,7 +1136,8 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 							? this.#validate(value)
 							: undefined;
 			let sectionFailure = validateData(data);
-			let decodedFailureHint = "";
+			let jsonStringHint = "";
+			let jsonParseFailure: { error: unknown } | undefined;
 			if (sectionFailure && !sectionFailure.success && typeof data === "string") {
 				// Lossless recovery: a JSON-encoded payload string parses to exactly
 				// the intended value (executor finalization already parses terminal
@@ -1110,7 +1148,9 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 				// (`resolveYieldPayload`), so accepting it here would report success
 				// and then warn post-mortem instead of giving a retryable error.
 				const decoded = parseJsonEncodedValue(data);
-				if (decoded.parsed && decoded.value !== null) {
+				if (!decoded.parsed) {
+					jsonParseFailure = decoded;
+				} else if (decoded.value !== null) {
 					const normalized = normalizeData(decoded.value);
 					const revalidated = validateData(normalized);
 					if (revalidated === undefined || revalidated.success) {
@@ -1120,23 +1160,15 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 						// Only a string the schema rejects outright was meant as the decoded
 						// value; a string it accepts keeps its own violations (`maxLength`, …).
 						sectionFailure = revalidated;
-						decodedFailureHint = " Send `data` as the decoded value, not a JSON string.";
+						jsonStringHint = " Send `data` as the decoded value, not a JSON string.";
 					}
 				}
 			}
 			if (sectionFailure && !sectionFailure.success) {
-				this.#schemaValidationFailures++;
-				if (this.#session.outputSchemaMode === "strict") {
-					throw new Error(
-						`Output does not match schema: ${formatAllValidationIssues(sectionFailure.issues)}. Nothing was submitted. Expected schema:\n${formatSchema(this.#session.outputSchema)}`,
-					);
-				}
-				if (this.#schemaValidationFailures <= MAX_SCHEMA_RETRIES) {
+				if (this.#schemaValidationFailures < MAX_SCHEMA_RETRIES) {
+					this.#schemaValidationFailures++;
 					const remaining = MAX_SCHEMA_RETRIES - this.#schemaValidationFailures;
-					const retryHint =
-						remaining > 0
-							? ` Call yield again with the corrected shape — ${remaining} retry attempt(s) remain before the schema constraint is dropped.`
-							: " Call yield again with the corrected shape — this is the final retry before the schema constraint is dropped.";
+					const retryHint = prompt.render(yieldSchemaRetryHint, { remaining, strict });
 					const scope = isIncremental ? `Section ${formatYieldLabels(yieldType as string[])}` : "Output";
 					// A whole array sent for an array field whose elements each fit.
 					const elementsHint =
@@ -1146,19 +1178,28 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 						data.every(element => validateData(element)?.success !== false)
 							? " Send one element per call."
 							: "";
+					if (jsonParseFailure && typeof data === "string") {
+						const typeIssue = sectionFailure.issues.find(
+							({ path, keyword, expectedTypes }) =>
+								path.length === 0 &&
+								keyword === "type" &&
+								(expectedTypes?.includes("object") || expectedTypes?.includes("array")),
+						);
+						if (typeIssue) {
+							// A failed union branch cannot prescribe the shape of the resubmission.
+							jsonStringHint = renderMalformedJsonHint(
+								data,
+								jsonParseFailure.error,
+								typeIssue.fromUnionBranch ? undefined : typeIssue.expectedTypes,
+							);
+						}
+					}
 					throw new Error(
-						`${scope} does not match schema: ${formatAllValidationIssues(sectionFailure.issues)}.${decodedFailureHint}${elementsHint}${retryHint}`,
+						`${scope} does not match schema: ${formatAllValidationIssues(sectionFailure.issues)}.${jsonStringHint}${elementsHint}${retryHint}`,
 					);
 				}
-				// Budget exhausted: capture the count for the message, accept, and
-				// reset so the next independent submission starts fresh.
-				schemaValidationFailureCount = this.#schemaValidationFailures;
-				this.#schemaValidationFailures = 0;
+				schemaValidationFailureCount = this.#schemaValidationFailures + 1;
 				schemaValidationOverridden = true;
-			} else {
-				// Schema-valid submission: the documented budget is consecutive,
-				// so a success resets it for the next independent section.
-				this.#schemaValidationFailures = 0;
 			}
 		}
 
@@ -1220,7 +1261,11 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 						? `Item ${submittedWorkPoolItem.index} submitted. All workpool items are complete; ending this turn.`
 						: `Item ${submittedWorkPoolItem.index} submitted. Remaining item(s): ${remainingWorkPoolItems.map(item => item.index).join(", ")}.`
 					: schemaValidationOverridden
-						? `Result submitted (schema validation overridden after ${schemaValidationFailureCount} failed attempt(s)).`
+						? prompt.render(yieldSchemaOverriddenReply, {
+								strict,
+								failureCount: schemaValidationFailureCount,
+								replaceable: isIncremental && !this.#runEndsOnForcedYield(),
+							})
 						: "Result submitted.";
 		return {
 			content: [{ type: "text", text: responseText }],
@@ -1313,38 +1358,11 @@ export function subscribeYieldAcceptedResult(tool: AgentTool | undefined, listen
 	return () => {};
 }
 
-// Register subprocess tool handler for extraction + termination.
-subprocessToolRegistry.register<YieldDetails>("yield", {
+// Register subprocess tool handler for extraction.
+subprocessToolRegistry.register<YieldItem>("yield", {
 	extractData: event => {
-		const details = event.result?.details;
-		if (!details || typeof details !== "object") return undefined;
-		const record = details as Record<string, unknown>;
-		const status = record.status;
-		if (status !== "success" && status !== "aborted") return undefined;
-		return {
-			data: record.data,
-			...(record.requirements ? { requirements: record.requirements as YieldRequirement[] } : {}),
-			...(record.blocker ? { blocker: record.blocker as YieldBlocker } : {}),
-			status,
-			error: typeof record.error === "string" ? record.error : undefined,
-			type: isYieldType(record.type) ? record.type : undefined,
-			deconfliction: record.deconfliction,
-			complete: record.complete === true ? true : undefined,
-			schemaOverridden: record.schemaOverridden === true ? true : undefined,
-			abandonedJobs: Array.isArray(record.abandonedJobs) ? (record.abandonedJobs as AbandonedJob[]) : undefined,
-		};
-	},
-	shouldTerminate: event => {
-		if (event.isError) return false;
-		const details = event.result?.details;
-		if (!details || typeof details !== "object") return true;
-		const record = details as Record<string, unknown>;
-		if (record.complete === true) return true;
-		return !(
-			record.status === "success" &&
-			Array.isArray(record.type) &&
-			record.type.length > 0 &&
-			record.type.every(item => typeof item === "string")
-		);
+		// An extension's tool_result handler can reject a call yet leave success-shaped details.
+		if (event.isError) return undefined;
+		return yieldItem(event.result?.details);
 	},
 });

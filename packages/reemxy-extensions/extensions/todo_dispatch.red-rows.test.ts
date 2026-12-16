@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import storedRows from "./fixtures/settled-dc-rows.json";
-import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import * as schedule from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import todoDispatch, { decideTodoDispatch, idleRedRowsRefusal } from "./todo_dispatch";
 import { overduePreviewRows } from "./todo_preview";
 

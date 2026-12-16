@@ -12,7 +12,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import { formatPlanForecast, formatTaskForecast, forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { formatPlanForecast, formatTaskForecast, forecastTodoPlan } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import todoDispatch, { DELIVERY_CHECKPOINT_MS, readGitIntegrationState, SPRINT_STATE_ENTRY_TYPE } from "./todo_dispatch";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import * as childProcess from "node:child_process";

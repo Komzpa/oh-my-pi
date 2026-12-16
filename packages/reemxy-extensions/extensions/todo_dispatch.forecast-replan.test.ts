@@ -4,7 +4,7 @@ import { z } from "zod";
 import { agentPauseGate } from "@oh-my-pi/pi-agent-core";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { sessionContextEntryMetadata } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
-import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { forecastTodoPlan, formatPlanForecast, formatTaskForecast } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import todoDispatch from "./todo_dispatch";
 import { readGoalDeadline, STATE_ENTRY } from "./deadlines";

@@ -1,6 +1,6 @@
 import type { SessionEntry } from "../src/session/session-entries";
 import { describe, expect, it } from "bun:test";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../src/tools/details/todo";
 import {
 	readTodoPlanHistory,
 	TODO_PLAN_HISTORY_CUSTOM_TYPE,

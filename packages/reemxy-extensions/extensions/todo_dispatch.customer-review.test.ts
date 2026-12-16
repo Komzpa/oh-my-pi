@@ -1,12 +1,13 @@
 // @ts-nocheck -- exercises the extension through its registered runtime hooks.
 import { expect, test, spyOn } from "bun:test";
+import { tmpdir } from "node:os";
 import { speculativeTaskRows, decideTodoDispatch, deliveredRowsClosed, USER_WAIT_REFUSAL, waitsOnUser, acceptedSpeculativeMergeDemand, estimateFloorRefusal, firstDeliveryCutRequired, missedEtaRowsText, missingSpeculativeReview, SPRINT_STATE_ENTRY_TYPE, successfulDurationFloors, userUnblockAskDue, workerPastForecast } from "./todo_dispatch";
 import todoDispatch from "./todo_dispatch";
 import handoffReplay from "./fixtures/handoff-dc-refusals.json";
 import speculativeReplay from "./fixtures/speculative-dc-replay.json";
 import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { formatPlanForecast, formatTaskForecast, formatTaskForecastDisplay, forecastTodoPlan, getTodoPlanningIssues } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import { formatPlanForecast, formatTaskForecast, formatTaskForecastDisplay, forecastTodoPlan, getTodoPlanningIssues } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { readGoalDeadline } from "./deadlines";
 import { sessionContextEntryMetadata } from "@oh-my-pi/pi-coding-agent/session/branch-selection";
@@ -311,7 +312,7 @@ async function reviewHookHarness(initialPhases: unknown, jobs: unknown, branchEn
   };
   await todoDispatch(api as never, options);
   const ctx = {
-    cwd: process.cwd(),
+    cwd: tmpdir(),
     sessionManager: {
       getHeader: () => ({ id: "customer-review-test" }),
       getBranch: () => branchEntries,
@@ -439,7 +440,7 @@ async function recordReview(
 	task = "Delivered UI",
 ) {
 	const session = {
-		cwd: process.cwd(),
+		cwd: tmpdir(),
 		hasUI: false,
 		getSessionFile: () => null,
 		settings: Settings.isolated({}),

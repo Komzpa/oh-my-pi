@@ -9,7 +9,7 @@ import {
 	formatTaskForecast,
 	renderTodoPlanDisplay,
 	todoRowAfterWorker,
-} from "@oh-my-pi/pi-tui/tools/todo-schedule";
+} from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import live from "./fixtures/dc-rowclose-1645.json";
 import auditStall from "./fixtures/auditstall-1855.json";
 import gateNotices from "./gate-notices.md" with { type: "text" };

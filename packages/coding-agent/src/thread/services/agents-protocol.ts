@@ -2,8 +2,8 @@
  * Remote-object protocols of the main-owned agent singletons, as spoken by a
  * worker's proxies to the main thread's instances (see `./agents`).
  */
-import type { IrcDeliveryReceipt, IrcMessage } from "@oh-my-pi/pi-tui/tools/irc";
-import type { IrcWaitFilter, UnansweredSend } from "../../irc/bus";
+import type { IrcDeliveryReceipt, IrcMessage } from "../../irc/irc-types";
+import type { IrcReceiver, IrcWaitFilter, UnansweredSend } from "../../irc/bus";
 import type { AwaitHoldOptions, AwaitWaiter } from "../../registry/agent-awaits";
 import type { AdoptOptions, AgentReleaseOptions } from "../../registry/agent-lifecycle";
 import type {
@@ -16,6 +16,7 @@ import type {
 	RegistryListener,
 } from "../../registry/agent-registry";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
+import type { ProjectPathMove } from "../../session/move-control";
 import type { RpcMethod } from "../rpc";
 
 /** Remote-object kind of the main `AgentRegistry`. */
@@ -35,7 +36,10 @@ export type AgentRegistryProtocol = {
 	register: RpcMethod<[input: RegisterInput], AgentRef>;
 	registerIfAvailable: RpcMethod<[input: RegisterInput, expected: AgentRef | null], AgentRef | undefined>;
 	reopen: RpcMethod<[id: string, expected: AgentRef], AgentRef | undefined>;
+	reserveLaunch: RpcMethod<[id: string, token?: string], string | undefined>;
+	releaseLaunch: RpcMethod<[id: string, token: string], void>;
 	setHistory: RpcMethod<[id: string, history: AgentHistorySummary, expectedSessionFile?: string], boolean>;
+	adoptProjectPaths: RpcMethod<[token: string, paths: readonly ProjectPathMove[]], void>;
 	setStatus: RpcMethod<[id: string, status: AgentStatus, expected?: AgentRefExpectation], boolean>;
 	setResultPublication: RpcMethod<
 		[id: string, state: "pending" | "published" | "failed", expected?: AgentRefExpectation, responseAt?: number],
@@ -56,7 +60,7 @@ export type AgentRegistryProtocol = {
 	detachSession: RpcMethod<[id: string, expected?: AgentRefExpectation], boolean>;
 	unregister: RpcMethod<[id: string, expected?: AgentRefExpectation], boolean>;
 	get: RpcMethod<[id: string], AgentRef | undefined>;
-	list: RpcMethod<[], AgentRef[]>;
+	list: RpcMethod<[], readonly AgentRef[]>;
 	listVisibleTo: RpcMethod<[id: string], AgentRef[]>;
 	isRunning: RpcMethod<[ref: AgentRef], boolean>;
 	/** One forwarding subscription per worker; returns a sync unsubscribe. */
@@ -104,4 +108,7 @@ export type IrcBusProtocol = {
 	park: RpcMethod<[msg: Omit<IrcMessage, "id" | "ts">], IrcMessage>;
 	unreadCount: RpcMethod<[agentId: string], number>;
 	recordReply: RpcMethod<[from: string, to: string], void>;
+	attachReceiver: RpcMethod<[agentId: string, receive: IrcReceiver], () => void>;
+	hasReceiver: RpcMethod<[agentId: string], boolean>;
+	handToReceiver: RpcMethod<[agentId: string, message: Pick<IrcMessage, "from" | "body">], void>;
 };

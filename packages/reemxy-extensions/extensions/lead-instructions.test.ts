@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { renderLeadRowInstructions } from "./lead-row-instructions";
-import type { TodoScheduleInputTask } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import type { TodoDisplayState } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoScheduleInputTask } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import type { TodoDisplayState } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
 import {
 	expectedDisplayActions,
 	leadInstructionScenarios,

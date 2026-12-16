@@ -5,7 +5,7 @@ import type { Model } from "@oh-my-pi/pi-ai";
 import { resolveCatalogAxes } from "@oh-my-pi/pi-catalog/compat/resolve";
 import { classifyModel } from "@oh-my-pi/pi-catalog/compat/taxonomy";
 import { bareModelId } from "@oh-my-pi/pi-catalog/identity";
-import { splitThinkingSuffix } from "@oh-my-pi/pi-tui/overlays/model-selector";
+import { splitThinkingSuffix } from "../config/model-selector";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { lookup as lookupSetting } from "../config/registry";
 import {

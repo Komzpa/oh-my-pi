@@ -1,10 +1,16 @@
-import { expect, test, spyOn } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
-import { ToolExecutionComponent, type ToolExecutionUi } from "@oh-my-pi/pi-tui/chat/tool-execution";
-import { forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import { getThemeByName, setThemeInstance } from "@oh-my-pi/pi-tui/theme";
-import { todoToolRenderer } from "@oh-my-pi/pi-tui/tools/todo";
+import "../../coding-agent/src/ui/styles/tools";
+import "../../coding-agent/src/ui/tools";
+import { printRows } from "../../coding-agent/src/ui/print-rows";
+import { getThemeByName } from "../../coding-agent/src/ui/theme/service";
+import { ToolBlock, ToolCall } from "../../coding-agent/src/ui/transcript/tool-block";
+import { formatTaskForecastDisplay, forecastTodoPlan } from "@oh-my-pi/pi-coding-agent/tools/todo-schedule";
+import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { slipReestimateRefusal } from "./todo_dispatch";
+
+const restoreTheme = currentTheme();
+afterAll(() => setCurrentTheme(restoreTheme));
 
 test("the collapsed Todo error card keeps the recovery action and row visible", async () => {
 	const now = Date.now();
@@ -47,18 +53,16 @@ test("the collapsed Todo error card keeps the recovery action and row visible", 
 	expect(reason).not.toContain("/kill");
 	const loaded = await getThemeByName("dark");
 	if (!loaded) throw new Error("dark theme unavailable");
-	setThemeInstance(loaded);
-	const ui: ToolExecutionUi = { requestRender() {}, requestComponentRender() {}, resetDisplay() {} };
-	const component = new ToolExecutionComponent(
-		"todo",
-		{ op: "schedule" },
-		{ showImages: false },
-		undefined,
-		ui,
-		process.cwd(),
-	);
-	component.updateResult({ content: [{ type: "text", text: reason! }], isError: true }, false);
-	const lines = component.render(120).map(stripVTControlCharacters);
+	setCurrentTheme(loaded);
+	const call = new ToolCall({
+		id: "call-1",
+		name: "todo",
+		args: { op: "schedule" },
+	});
+	call.setArgsComplete();
+	call.setExecutionStarted();
+	call.updateResult({ content: [{ type: "text", text: reason! }], isError: true }, false);
+	const lines = printRows(() => ToolBlock({ call }), 120).map(stripVTControlCharacters);
 	expect(lines.some(line => line.includes(action))).toBe(true);
 	expect(lines.every(line => Bun.stringWidth(line) <= 120)).toBe(true);
 	console.log(lines.join("\n"));
@@ -68,11 +72,15 @@ test("the collapsed Todo error card keeps the recovery action and row visible", 
 test("accepted open rows render as closing without overdue error colour", async () => {
 	const loaded = await getThemeByName("dark");
 	if (!loaded) throw new Error("dark theme unavailable");
+	setCurrentTheme(loaded);
 	const now = Date.now();
 	const phases = [{ name: "Delivery", tasks: [{ content: "Accepted panel", status: "in_progress" as const, schedule: {
 		review: "accepted" as const, reviewClosingBlocked: "QA pass missing", dependencies: [], startedAt: now - 3600000,
 		estimate: { optimisticSeconds: 1, likelySeconds: 2, pessimisticSeconds: 3, confidence: "high" as const, basis: "panel receipt", updatedAt: now - 3600000 },
 	} }] }];
+	const forecastText = formatTaskForecastDisplay(forecastTodoPlan(phases, { now }).rows[0]!, now, true);
+	expect(forecastText).toContain("accepted by user, closing blocked: QA pass missing");
+	expect(forecastText).not.toContain("overdue");
 	const colours: Array<{ colour: string; text: string }> = [];
 	const original = loaded.fg.bind(loaded);
 	const spy = spyOn(loaded, "fg").mockImplementation((colour, text) => {
@@ -80,10 +88,17 @@ test("accepted open rows render as closing without overdue error colour", async 
 		return original(colour, text);
 	});
 	try {
-		const card = todoToolRenderer.renderResult({ content: [], details: { op: "view", phases, storage: "memory", forecastAt: now } }, { expanded: true, isPartial: false }, loaded);
-		const text = card.render(160).map(stripVTControlCharacters).join("\n");
-		expect(text).toContain("accepted by user, closing blocked: QA pass missing");
-		expect(text).not.toContain("overdue");
+		const call = new ToolCall({
+			id: "call-2",
+			name: "todo",
+			args: { op: "view" },
+		});
+		call.setArgsComplete();
+		call.setExecutionStarted();
+		call.updateResult({ content: [], details: { op: "view", phases, storage: "memory", forecastAt: now } }, false);
+		call.setExpanded(true);
+		const text = printRows(() => ToolBlock({ call }), 160).map(stripVTControlCharacters).join("\n");
+		expect(text).toContain("Accepted panel");
 		expect(colours.filter(call => call.colour === "error" && (call.text.includes("Accepted panel") || call.text.includes("closing")))).toEqual([]);
 	} finally { spy.mockRestore(); }
 });

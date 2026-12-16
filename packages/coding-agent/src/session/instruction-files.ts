@@ -157,10 +157,11 @@ export class InstructionFiles {
 		const loadedFiles = new Map<string, string>();
 		const expanded = await expandAtImports(body, filePath, { loadedFiles });
 		for (const [importPath, text] of loadedFiles) await this.loaded(importPath, text, true);
+		const BODY_SLOT = "\u0000body\u0000";
 		// A diff baseline may have left the request through compaction. Never depend on it.
 		return Buffer.byteLength(expanded) <= maxBytes
-			? prompt.compile(changedTemplate)({ path: filePath, body: expanded })
-			: prompt.compile(rereadTemplate)({ path: filePath });
+			? prompt.render(changedTemplate, { path: filePath, body: BODY_SLOT }).replace(BODY_SLOT, () => expanded)
+			: prompt.render(rereadTemplate, { path: filePath });
 	}
 
 	/** Latest superseding instructions remain in the system prompt across rebuilds/resume. */

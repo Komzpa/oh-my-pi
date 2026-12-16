@@ -17,9 +17,9 @@ import {
 	sendRootContinuationOnce,
 	restoreSubagentsAfterRestart,
 } from "@oh-my-pi/pi-coding-agent/task/restart-recovery";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 import { readRestartIsolation } from "@oh-my-pi/pi-coding-agent/task/restart-isolation";
-import type { IrcMessage } from "@oh-my-pi/pi-tui/tools/irc";
+import type { IrcMessage } from "../../src/irc/irc-types";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 interface Transcript {

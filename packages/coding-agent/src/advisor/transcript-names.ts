@@ -1,7 +1,12 @@
+/**
+ * Reserved transcript stem for advisor session files. Chosen so it cannot
+ * collide with a task subagent's `<id>.jsonl` (task ids are reserved against
+ * this exact stem in {@link AgentOutputManager}).
+ */
 export const ADVISOR_TRANSCRIPT_STEM = "__advisor";
 export const ADVISOR_TRANSCRIPT_FILENAME = `${ADVISOR_TRANSCRIPT_STEM}.jsonl`;
 
-const JSONL_SUFFIX = ".jsonl";
+export const JSONL_SUFFIX = ".jsonl";
 
 /**
  * Transcript filename for an advisor: `__advisor.jsonl` for the legacy/default

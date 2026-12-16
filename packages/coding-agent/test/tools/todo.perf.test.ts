@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPhase } from "../../src/tools/details/todo";
 
 const now = Date.UTC(2026, 8, 25, 16, 0, 0);
 

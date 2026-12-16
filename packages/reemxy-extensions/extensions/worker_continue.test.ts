@@ -1,10 +1,28 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { $ } from "bun";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { createStatusCoordinator, statusCoordinator } from "../../natives/native/status-coordinator.js";
 import { workerYieldRefusal, type WorkerContinuationState } from "./worker_continue";
+
+let restoreStatusCoordinator: (() => void) | undefined;
+beforeEach(() => {
+	const coordinator = createStatusCoordinator({ intervalMs: 1 });
+	const request = vi.spyOn(statusCoordinator, "request").mockImplementation((...args) => coordinator.request(...args));
+	const invalidate = vi.spyOn(statusCoordinator, "invalidate").mockImplementation(key => coordinator.invalidate(key));
+	const epoch = vi.spyOn(statusCoordinator, "epoch").mockImplementation(key => coordinator.epoch(key));
+	restoreStatusCoordinator = () => {
+		request.mockRestore();
+		invalidate.mockRestore();
+		epoch.mockRestore();
+	};
+});
+afterEach(() => {
+	restoreStatusCoordinator?.();
+	restoreStatusCoordinator = undefined;
+});
 
 async function harness() {
 	const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "yield-evidence-"));

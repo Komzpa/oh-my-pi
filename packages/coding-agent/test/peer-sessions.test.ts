@@ -40,7 +40,7 @@ import { reloadMCPServers } from "@oh-my-pi/pi-coding-agent/mcp/reload";
 import { callTool } from "@oh-my-pi/pi-coding-agent/mcp/client";
 import { TOOL_NAME, TOOL_RESULT } from "./fixtures/delayed-tool-mcp";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { IrcMessage } from "@oh-my-pi/pi-tui/tools/irc";
+import type { IrcMessage } from "../src/irc/irc-types";
 import { getMCPConfigPath, prompt } from "@oh-my-pi/pi-utils";
 import ircIncomingTemplate from "../src/prompts/system/irc-incoming.md" with { type: "text" };
 import * as peersCli from "../src/cli/peers-cli";

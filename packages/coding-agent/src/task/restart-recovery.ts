@@ -15,7 +15,7 @@ import * as path from "node:path";
 import { IrcBus } from "../irc/bus";
 import restartContinuationPrompt from "../prompts/restart-continuation.md" with { type: "text" };
 import restartRootContinuationPrompt from "../prompts/restart-root-continuation.md" with { type: "text" };
-import type { IrcDeliveryReceipt } from "@oh-my-pi/pi-tui/tools/irc";
+import type { IrcDeliveryReceipt } from "../irc/irc-types";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry, MAIN_AGENT_ID, type AgentRef, type AgentRegistryApi } from "../registry/agent-registry";
 import { getAgentTombstonePath } from "../registry/agent-tombstone";

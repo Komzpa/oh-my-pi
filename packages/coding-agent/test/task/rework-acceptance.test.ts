@@ -11,11 +11,11 @@ import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import * as reflectionModule from "@oh-my-pi/pi-coding-agent/task/rework-reflection";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import type { SingleResult, TaskParams, TaskToolDetails } from "@oh-my-pi/pi-tui/tools/task";
+import type { SingleResult, TaskParams, TaskToolDetails } from "../../src/task/task-details";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { getLatestTodoPhasesFromEntries, USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools";
 import { applyOpsToPhases } from "@oh-my-pi/pi-coding-agent/tools/todo";
-import type { TodoPersistedEdit, TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+import type { TodoPersistedEdit, TodoPhase } from "../../src/tools/details/todo";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 
 const ROW = "Render the accepted cut";
@@ -81,7 +81,6 @@ function createSession(initial: TodoPhase[] = []): {
 		cwd: "/tmp",
 		hasUI: false,
 		settings: Settings.isolated({
-			"async.enabled": false,
 			"tools.approvalMode": "yolo",
 		}),
 		getSessionFile: () => null,

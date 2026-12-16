@@ -10,8 +10,8 @@ import {
 import { Settings } from "../../src/config/settings";
 import type { ToolSession } from "../../src/sdk";
 import type { SessionEntry } from "../../src/session/session-entries";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
-import { forecastTodoPlan } from "@oh-my-pi/pi-tui/tools/todo-schedule";
+import type { TodoPhase } from "../../src/tools/details/todo";
+import { forecastTodoPlan } from "../../src/tools/todo-schedule";
 import fixture from "../fixtures/dc-plancompact.json";
 import {
 	estimateFloorRefusal,
