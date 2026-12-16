@@ -55,7 +55,8 @@ import {
 } from "./registry";
 // Registers every setting before any instance is read (definitions live next to their domains).
 import "./all-settings";
-import { cfgDisabledProviders, cfgModelRoles, cfgModelRoleStorage } from "./model-settings";
+import type { ModelRolePool } from "./model-role-pools";
+import { cfgDisabledProviders, cfgModelRolePools, cfgModelRoles, cfgModelRoleStorage } from "./model-settings";
 import { cfgShellPath } from "../exec/settings";
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1364,6 +1365,19 @@ export class Settings {
 		return settled;
 	}
 
+	/**
+	 * Own runtime-override value of `setting` (deep copy; `undefined` when this instance holds none).
+	 * Session-scoped features read it to restore exactly what they displaced.
+	 */
+	isRuntimeSoftPin(setting: AnySetting): boolean {
+		return this.#softPins.has(setting);
+	}
+
+	runtimeOverrideValue(setting: AnySetting): unknown {
+		const value = getByPath(this.#overrides, setting.segments);
+		return value === undefined ? undefined : structuredClone(value);
+	}
+
 	/** Registry plumbing behind `Setting.clearOverride`: drops the runtime override of `setting`. */
 	clearOverrideValue(setting: AnySetting): void {
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "clearOverrideValue", id: setting.id });
@@ -2190,6 +2204,45 @@ export class Settings {
 		this.#updateRuntimeModelRoleOverride(role, undefined);
 	}
 
+	/** Replace roles in the configured storage layer and synchronize runtime overrides. */
+	replaceModelRoles(modelRoles: ReadOnlyDict<string>): void {
+		const project = cfgModelRoleStorage.get(this) === "project";
+		const roles = new Set([...Object.keys(this.getModelRoles()), ...Object.keys(modelRoles)]);
+		for (const role of roles) {
+			const value = Object.hasOwn(modelRoles, role) ? modelRoles[role] : undefined;
+			if (project) {
+				if (value !== undefined) this.setProjectModelRole(role, value);
+				else if (this.getProjectModelRole(role) || this.getModelRoleProvenance(role) === "runtime") {
+					this.clearProjectModelRole(role);
+				}
+			} else if (
+				value !== undefined ||
+				this.getGlobalModelRole(role) !== undefined ||
+				this.getModelRoleProvenance(role) === "runtime"
+			) {
+				this.setModelRole(role, value);
+			}
+		}
+	}
+
+	/**
+	 * Detached in-memory copy with {@link replaceModelRoles} applied: same layer precedence, no saves,
+	 * no notifications. Read its roles and their provenance; never write through it.
+	 */
+	previewModelRoles(modelRoles: ReadOnlyDict<string>): Settings {
+		const preview = new Settings({ inMemory: true, cwd: this.#cwd, agentDir: this.#agentDir }, { projection: true });
+		preview.#parent = this.#parent;
+		// The role mutators replace their layer's modelRoles map instead of editing it in place.
+		preview.#global = { ...this.#global };
+		preview.#project = { ...this.#project };
+		preview.#configOverlay = this.#configOverlay;
+		preview.#overrides = { ...this.#overrides };
+		preview.#savedRuntimeModelRoleOverrides = new Map(this.#savedRuntimeModelRoleOverrides);
+		preview.#remerge();
+		preview.replaceModelRoles(modelRoles);
+		return preview;
+	}
+
 	/**
 	 * Get a model role (helper for modelRoles record).
 	 */
@@ -2197,6 +2250,20 @@ export class Settings {
 		const roles: unknown = cfgModelRoles.get(this);
 		if (!isRecord(roles)) return undefined;
 		return modelRoleValueFromUnknown(roles[role]);
+	}
+	/**
+	 * Get the pool weights (`modelRolePools.<role>`) of a model role, or `undefined` when the role is not a pool.
+	 */
+	getModelRolePool(role: ModelRole | string): ModelRolePool | undefined {
+		const pools: unknown = cfgModelRolePools.get(this);
+		if (!isRecord(pools) || !Object.hasOwn(pools, role)) return undefined;
+		const pool = pools[role];
+		if (!isRecord(pool)) return undefined;
+		const weights: Record<string, number> = {};
+		for (const [selector, weight] of Object.entries(pool)) {
+			weights[selector] = typeof weight === "number" ? weight : 0;
+		}
+		return weights;
 	}
 	/**
 	 * Get a model role from only the global settings layer (an {@link overlay}'s own, else its parent's).

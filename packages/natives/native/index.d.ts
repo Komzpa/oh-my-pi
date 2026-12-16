@@ -897,6 +897,28 @@ export declare class TextPredictor {
   persist(): Promise<void>
 }
 
+export declare class ToolResourceScope {
+  constructor()
+  /**
+   * `env`, when supplied, is the complete spawn environment, not an overlay.
+   * Omission uses inherited bindings; missing keys in a supplied map stay
+   * unset.
+   */
+  wrapCommand(command: Array<string>, env?: Record<string, string> | undefined | null): Array<string>
+  /**
+   * Off-thread variant of [`ToolResourceScope::wrap_command`]: the systemd
+   * subprocesses behind first-use enforcement run on libuv's thread pool,
+   * so the JS event loop is never blocked. Resolves to the same argv.
+   */
+  wrapCommandAsync(command: Array<string>, env?: Record<string, string> | undefined | null): Promise<Array<string>>
+  /**
+   * Dropping the owner only hands teardown to a detached thread
+   * ([`ToolProcessLimit`] never blocks the dropping thread), so this
+   * returns immediately; no async variant is needed.
+   */
+  close(): void
+}
+
 /**
  * Dedicated, cancellable terminal writer.
  *
@@ -954,6 +976,10 @@ export declare class VcsGitRepo {
   defaultBranch(signal?: unknown | undefined | null): Promise<string | undefined | null>
   /** Resolve a revision. */
   resolveRef(name: string, signal?: unknown | undefined | null): Promise<string | undefined | null>
+  /** Exact literal entry in a full immutable commit tree. */
+  treeEntry(commit: string, path: string, signal?: unknown | undefined | null): Promise<VcsGitTreeEntry | undefined | null>
+  /** Compute the Git identity of stable worktree bytes after clean filters. */
+  worktreeBlobEntry(path: string, bytes: Buffer, signal?: unknown | undefined | null): Promise<VcsGitTreeEntry>
   /** Test revision existence. */
   refExists(name: string, signal?: unknown | undefined | null): Promise<boolean>
   /** Tags pointing at a revision. */
@@ -2618,6 +2644,16 @@ export interface GlobOptions {
   hidden?: boolean
   /** Maximum number of results to return. */
   maxResults?: number
+  /** Maximum number of entries to inspect before asking for a narrower path. */
+  maxScanEntries?: number
+  /** Maximum accumulated regular-file size in bytes to inspect. */
+  maxScanBytes?: number
+  /**
+   * Walk-relative glob patterns whose entries never count toward
+   * `maxScanEntries` / `maxScanBytes` and are omitted from the result; a
+   * matched directory is not entered.
+   */
+  excludeGlobs?: Array<string>
   /** Respect .gitignore files (default: true). */
   gitignore?: boolean
   /** Reuse unchanged directory listings across calls (default: false). */
@@ -2742,6 +2778,15 @@ export interface GrepOptions {
    * reached.
    */
   maxCountPerFile?: number
+  /** Stop the directory walk after this many candidate files. */
+  maxScanFiles?: number
+  /** Stop before reading candidate files beyond this aggregate byte budget. */
+  maxScanBytes?: number
+  /**
+   * More `exclude` patterns, for files that are neither searched nor
+   * counted toward `maxScanFiles` / `maxScanBytes`.
+   */
+  excludeGlobs?: Array<string>
   /** Abort signal for cancelling the operation. */
   signal?: unknown
   /** Timeout in milliseconds for the operation. */
@@ -3881,6 +3926,14 @@ export declare function renderMermaidAscii(text: string, options?: MermaidRender
 export declare function renderSnapcompactPng(text: string, options: SnapcompactRenderOptions): Promise<string>
 
 /**
+ * `script` with the `\` dropped after each `<<EOF &&` (or `||`, `|`, `|&`)
+ * so the here-document body starts on the next line; `null` when nothing
+ * needs repair or the result would not parse. omp's bash tool runs commands
+ * through it.
+ */
+export declare function repairHeredocContinuations(script: string): string | null
+
+/**
  * Put back a stdin console mode `enableConsoleVtInput` returned. False when
  * stdin is no longer a console or refuses the mode; always false off Windows.
  */
@@ -3950,6 +4003,9 @@ export interface SearchResult {
   error?: string
 }
 
+/** Stable systemd parent slice for a session's tool processes. */
+export declare function sessionSliceName(sessionId: string): string
+
 export declare function setHangulCompatJamoWidthOverride(value: number): void
 
 /**
@@ -4004,6 +4060,8 @@ export interface ShellExecuteOptions {
   env?: Record<string, string>
   /** Environment variables to apply once per session. */
   sessionEnv?: Record<string, string>
+  /** Environment names removed after session import and snapshot sourcing. */
+  unsetEnv?: Array<string>
   /** Timeout in milliseconds before cancelling the command. */
   timeoutMs?: number
   /** Optional snapshot file to source on session creation. */
@@ -4358,6 +4416,8 @@ export interface ShellFsStatFs {
 export interface ShellOptions {
   /** Environment variables to apply once per session. */
   sessionEnv?: Record<string, string>
+  /** Environment names removed after session import and snapshot sourcing. */
+  unsetEnv?: Array<string>
   /** Optional snapshot file to source on session creation. */
   snapshotPath?: string
   /** Optional per-command output minimizer configuration. */
@@ -4430,6 +4490,16 @@ export interface ShellRunResult {
   minimized?: MinimizerResult
   /** Shell working directory after command completion. */
   workingDir?: string
+  /**
+   * The command ended in another directory than it started in (a `cd` in
+   * it); a later run that passes `cwd` starts there instead.
+   */
+  movedCwd: boolean
+  /**
+   * The command ended with `errexit` (`set -e`) on; the next run starts
+   * with it off.
+   */
+  errexit: boolean
 }
 
 /** The application's speech synthesizer, injected into a shell run. */
@@ -4721,6 +4791,252 @@ export interface TextPredictorOptions {
   showThreshold?: number
 }
 
+/** A tool call with its result and the reasoning before it. */
+export interface TranscriptCall {
+  /** Index of the transcript in `files`. */
+  file: number
+  /** Session entry id of the assistant message holding the call. */
+  entry?: string
+  /** Unix milliseconds; 0 when the line carries no time. */
+  at: number
+  callId: string
+  tool: string
+  /**
+   * Arguments as a JSON object; strings longer than 4,003 characters keep
+   * their first and last 2,000.
+   */
+  args: string
+  /** Result text; longer than 1,003 characters keeps its first and last 500. */
+  result?: string
+  /** UTF-16 length of the whole result text. */
+  resultChars?: number
+  isError?: boolean
+  /** The last 4,000 characters of the thinking and reply before the call. */
+  reasoning?: string
+  model?: string
+  /** omp version that recorded the call. */
+  version?: string
+}
+
+/** Which tool calls count; omitted fields match every call. */
+export interface TranscriptCallFilter {
+  /** Tool names. */
+  tools?: Array<string>
+  /** Regex matching some string inside the arguments. */
+  args?: string
+  /** Regex matching the whole result text. */
+  result?: string
+  /**
+   * `true` keeps failed calls, `false` succeeded ones; a call without a
+   * result matches neither.
+   */
+  error?: boolean
+}
+
+/**
+ * The newest `limit` tool calls of `files` matching the filter, with their
+ * results and reasoning.
+ *
+ * # Errors
+ * Rejects when cancelled; a regex that compiles in neither engine falls back
+ * to literal text, as in the grep tool.
+ */
+export declare function transcriptCalls(options: TranscriptCallsOptions): Promise<TranscriptCallsResult>
+
+/** Options for [`transcript_calls`]. */
+export interface TranscriptCallsOptions {
+  files: Array<TranscriptFile>
+  /** Unix milliseconds; calls made earlier are skipped. */
+  since?: number
+  /** Unix milliseconds; calls made at or after it are skipped. */
+  until?: number
+  filter: TranscriptCallFilter
+  flags?: TranscriptRegexFlags
+  /** Newest calls returned at most. */
+  limit: number
+  signal?: unknown
+}
+
+/** What [`transcript_calls`] found. */
+export interface TranscriptCallsResult {
+  /** Newest first. */
+  calls: Array<TranscriptCall>
+  /** Headers of the transcripts read. */
+  headers: Array<TranscriptHeader>
+}
+
+/** A transcript to scan. */
+export interface TranscriptFile {
+  /** JSONL file. */
+  path: string
+  /**
+   * Unix milliseconds of its newest activity (its mtime): capped scans read
+   * files newest first and skip those older than every hit they keep.
+   */
+  newest: number
+}
+
+/**
+ * The newest `limit` matches of `pattern` in `sources` of `files`.
+ *
+ * # Errors
+ * Rejects when cancelled.
+ */
+export declare function transcriptGrep(options: TranscriptGrepOptions): Promise<TranscriptGrepResult>
+
+/** One place a grep pattern matched. */
+export interface TranscriptGrepHit {
+  file: number
+  entry?: string
+  at: number
+  source: TranscriptSource
+  /** Tool whose arguments or result matched. */
+  tool?: string
+  callId?: string
+  /** Snippet around the match, whitespace collapsed. */
+  text: string
+  /** The matched text. */
+  matched: string
+}
+
+/** Options for [`transcript_grep`]. */
+export interface TranscriptGrepOptions {
+  files: Array<TranscriptFile>
+  since?: number
+  until?: number
+  pattern: string
+  flags?: TranscriptRegexFlags
+  sources: Array<TranscriptSource>
+  /** Tools whose arguments and results are searched; all when omitted. */
+  tools?: Array<string>
+  limit: number
+  signal?: unknown
+}
+
+/** What [`transcript_grep`] found. */
+export interface TranscriptGrepResult {
+  /** Newest first. */
+  hits: Array<TranscriptGrepHit>
+  headers: Array<TranscriptHeader>
+}
+
+/** Session header of a scanned transcript. */
+export interface TranscriptHeader {
+  /** Index of the transcript in `files`. */
+  file: number
+  id: string
+  cwd: string
+}
+
+/**
+ * The newest `limit` records of `kinds` in one transcript, whole, oldest
+ * first.
+ *
+ * # Errors
+ * Rejects when the file cannot be read or the scan is cancelled.
+ */
+export declare function transcriptMessages(options: TranscriptMessagesOptions): Promise<Array<TranscriptRecord>>
+
+/** Options for [`transcript_messages`]. */
+export interface TranscriptMessagesOptions {
+  path: string
+  /** Kinds kept; all when omitted. */
+  kinds?: Array<TranscriptRecordKind>
+  since?: number
+  until?: number
+  /** Newest records returned at most. */
+  limit: number
+  signal?: unknown
+}
+
+/** One transcript record, whole. */
+export interface TranscriptRecord {
+  entry?: string
+  at: number
+  kind: TranscriptRecordKind
+  /** Message or result text; `null` for calls. */
+  text?: string
+  tool?: string
+  callId?: string
+  /** Arguments of a call as a JSON object. */
+  args?: string
+  isError?: boolean
+}
+
+/** Kind of a transcript record. */
+export declare enum TranscriptRecordKind {
+  User = 'user',
+  Assistant = 'assistant',
+  Thinking = 'thinking',
+  Call = 'call',
+  Result = 'result'
+}
+
+/**
+ * Regex dialect of a scan: the grep tool's (Rust `regex`, PCRE2 for
+ * look-around and back-references).
+ */
+export interface TranscriptRegexFlags {
+  /** Case-insensitive matching. */
+  ignoreCase?: boolean
+  /** `.` matches newlines and matches may span lines. */
+  dotAll?: boolean
+}
+
+/** Text a grep searches. */
+export declare enum TranscriptSource {
+  User = 'user',
+  Assistant = 'assistant',
+  Thinking = 'thinking',
+  Args = 'args',
+  Result = 'result'
+}
+
+/** Calls of one transcript counted under one key. */
+export interface TranscriptStat {
+  file: number
+  /** `null` when the fact is unknown, and for `by: "none"`. */
+  key?: string
+  calls: number
+  errors: number
+}
+
+/**
+ * Calls of `files` matching the filter, counted per transcript by `by`.
+ *
+ * # Errors
+ * Rejects when cancelled.
+ */
+export declare function transcriptStats(options: TranscriptStatsOptions): Promise<TranscriptStatsResult>
+
+/** Call fact [`transcript_stats`] counts by within each transcript. */
+export declare enum TranscriptStatsKey {
+  Tool = 'tool',
+  Model = 'model',
+  Version = 'version',
+  /** Local calendar day, `YYYY-MM-DD`. */
+  Day = 'day',
+  /** One count per transcript. */
+  PerTranscript = 'none'
+}
+
+/** Options for [`transcript_stats`]. */
+export interface TranscriptStatsOptions {
+  files: Array<TranscriptFile>
+  since?: number
+  until?: number
+  filter: TranscriptCallFilter
+  flags?: TranscriptRegexFlags
+  by: TranscriptStatsKey
+  signal?: unknown
+}
+
+/** What [`transcript_stats`] counted. */
+export interface TranscriptStatsResult {
+  stats: Array<TranscriptStat>
+  headers: Array<TranscriptHeader>
+}
+
 /**
  * Translate a kitty CSI-u Alt/Ctrl+Alt chord into the text `AltGr` produced
  * on the active keyboard layout; `null` when the sequence is not an `AltGr`
@@ -4844,6 +5160,12 @@ export interface VcsGitRepoInfo {
   commonDir: string
   headPath: string
   isReftable: boolean
+}
+
+/** One exact immutable Git tree entry, without blob content. */
+export interface VcsGitTreeEntry {
+  oid: string
+  mode: number
 }
 
 /** Resolved HEAD state. */

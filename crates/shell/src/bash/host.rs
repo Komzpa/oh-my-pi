@@ -77,6 +77,13 @@ pub trait Host {
 	fn defers_to_path(&mut self, _name: &BStr, _argv: &[BString]) -> bool {
 		false
 	}
+	/// Whether an in-process command should give an executable of the same
+	/// name on `PATH` precedence when it is the sole command of a background
+	/// job. This lets `$!` name a process OS tools can inspect or signal.
+	/// Without an executable, the original command still runs.
+	fn prefers_background_program(&mut self, _name: &BStr, _resolved: &Resolved) -> bool {
+		false
+	}
 	/// Whether the host's command `name` (a bare name, no slash) comes before
 	/// the shell functions and aliases of that name: a simple command naming
 	/// it skips the function, the parser does not expand an alias of it in
@@ -486,16 +493,19 @@ pub enum ChildRedir {
 /// it), and a detached tree outlives the shell's cancellation and teardown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Lineage {
+	/// Embedding-owned process boundary, inherited even by delayed jobs.
+	#[serde(default)]
+	pub resource_scope: u16,
 	/// Host-chosen label of the innermost labeled subshell tree; 0 outside
 	/// any. A labeled subshell inside another replaces its parent's label.
-	pub label:    u32,
+	pub label:          u32,
 	/// The tree is detached (`nohup`): once set, every descendant keeps it.
 	/// [`ControlHandle::cancel`](crate::bash::ControlHandle::cancel) leaves
 	/// detached vprocs and their externals running, and a host must not
 	/// signal or kill a detached external when its [`ExtProc`] is dropped
 	/// (shell teardown); it still delivers [`ExtProc::signal`], which the
 	/// engine sends only for signals aimed at the tree (`kill`).
-	pub detached: bool,
+	pub detached:       bool,
 }
 
 /// CPU times of [`Host::cpu_times`], in nanoseconds.

@@ -21,6 +21,7 @@ export const BUILTIN_TOOL_NAMES = [
 	"security_scan",
 	"task",
 	"wait",
+	"peers",
 	"todo",
 	"web_search",
 	"write",
@@ -61,6 +62,7 @@ export const BUILTIN_TOOL_HELP: Record<BuiltinToolName, BuiltinToolHelp> = {
 	eval: { summary: "Run Python/JS cells with browser, computer, and binary-analysis helpers", defaultState: "on" },
 	task: { summary: "Launch subagents for parallel work", defaultState: "on" },
 	wait: { summary: "Wait for background jobs", defaultState: "on" },
+	peers: { summary: "List and message local OMP peer sessions", defaultState: "on" },
 	todo: { summary: "Track a todo list", defaultState: "on" },
 	ask: { summary: "Ask the user questions (interactive mode only)", defaultState: "on" },
 	web_search: { summary: "Search the web", defaultState: "on" },
@@ -139,6 +141,18 @@ export function normalizeToolNames(names: Iterable<string>): string[] {
 		out.push(normalized);
 	}
 	return out;
+}
+
+/**
+ * Presentation order of an enabled tool set: built-ins keep their given order, then every other
+ * tool sorted by name. MCP servers connect and extensions register tools at arbitrary times, so
+ * arrival order would otherwise reach the provider tool array, `eval`'s tool-name list and the
+ * tool-command docs, and change the cached request prefix between launches (issue #20327).
+ * Applied by `SessionTools` on every tool-set change and by the SDK's initial presentation.
+ */
+export function presentationOrder(names: readonly string[], builtIns: ReadonlySet<string>): string[] {
+	const others = names.filter(name => !builtIns.has(name)).sort();
+	return [...names.filter(name => builtIns.has(name)), ...others];
 }
 
 /** The name the model calls tool `name` by (its custom wire name when it declares one), for prompts that reference it. */

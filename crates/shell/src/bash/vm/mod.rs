@@ -68,7 +68,7 @@ use crate::bash::{
 	fd::{FdOrigin, FdRef, FdTable},
 	fs::File,
 	host::{EnvView, Host, StdFd, Verdict},
-	ids::{CallId, CmdTag, JobId, ModeId, RunId, ToolRef, UnitId, Vpid},
+	ids::{CallId, CmdTag, Dialect, JobId, ModeId, RunId, ToolRef, UnitId, Vpid},
 	image::Records,
 	ir::{self, Unit},
 	signal::{DefaultAction, SigTarget, Signal},
@@ -1759,10 +1759,58 @@ impl Shell {
 		}
 	}
 
+	/// Whether root option `opt` is on between runs. A store failure reads as
+	/// off and abandons every script at the next scheduler turn.
+	pub(crate) fn root_option(&mut self, store: &mut dyn StateStore, opt: OptId) -> bool {
+		match state::option(&mut self.k.root, store, &self.procs[0], opt) {
+			Ok(on) => on,
+			Err(err) => {
+				self.k.fail(err);
+				false
+			},
+		}
+	}
+
+	/// Turn root option `opt` on or off between runs, as `set -o` / `set +o`
+	/// would; `SHELLOPTS` follows in the bash dialect. Background jobs keep
+	/// the options they forked with. A store failure abandons every script at
+	/// the next scheduler turn.
+	pub(crate) fn set_root_option(&mut self, store: &mut dyn StateStore, opt: OptId, on: bool) {
+		let (root, vp) = (&mut self.k.root, &mut *self.procs[0]);
+		match state::option(root, store, vp, opt) {
+			Ok(current) if current == on => {},
+			Ok(_) => {
+				state::store_record(root, store, vp, KeyBuf::Opt(opt), Some(Record::Opt(on)));
+				if vp.mode.dialect() == Dialect::Bash
+					&& let Err(err) = state::sync_option_vars(root, store, vp)
+				{
+					self.k.fail(err);
+				}
+			},
+			Err(err) => self.k.fail(err),
+		}
+	}
+
 	/// Queue a script; see [`VprocSel`] for where it runs. A new subshell
 	/// starts from the shell's global state: it does not see the locals of
 	/// a function the shell is in the middle of (a host submits between
 	/// steps, at no particular point of the root's execution).
+	/// Assign the embedding boundary for the next root run. Existing jobs
+	/// retain the boundary they inherited when they were created.
+	pub fn set_resource_scope(&mut self, scope: u16) {
+		self.procs[0].lineage.resource_scope = scope;
+	}
+
+	/// Whether a background virtual process may still launch in this boundary.
+	pub fn resource_scope_live(&self, scope: u16) -> bool {
+		self
+			.procs
+			.iter()
+			.skip(1)
+			.chain(&self.k.spawned)
+			.any(|p| p.lineage.resource_scope == scope)
+	}
+
 	pub fn submit(&mut self, script: Script) -> RunId {
 		self.submit_from(0, script, None, None)
 	}

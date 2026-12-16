@@ -1,3 +1,4 @@
+import { selectBranchEntries } from "../../session/branch-selection";
 import { type AgentMessage, type AgentToolResult, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { CompactionOutcome } from "@oh-my-pi/pi-agent-core/compaction";
 import type { ImageContent, Model, UsageReport } from "@oh-my-pi/pi-ai";
@@ -25,9 +26,10 @@ import {
 	formatModelPresetSwitch,
 	isCleanModelPresetSwitch,
 	modelPresetSavedMessage,
+	roleModelCandidates,
 	saveModelPreset,
 } from "../../config/model-presets";
-import { resolveAdvisorRoleSelection, resolveModelRoleValue, scopeAllowList } from "../../config/model-resolver";
+import { resolveAdvisorRoleSelection, resolveModelRoleValue } from "../../config/model-resolver";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
 import { getRoleInfo } from "../../config/model-roles";
@@ -1109,11 +1111,7 @@ export class SelectorController {
 								fallbackProvenance === "project" || fallbackProvenance === "global";
 							if (fallbackRoleValue && exposesPersistedFallback) {
 								const session = this.ctx.session;
-								const availableModels =
-									session.scopedModels.length > 0
-										? scopeAllowList(session.scopedModels)
-										: session.getAvailableModels();
-								const resolved = resolveModelRoleValue(fallbackRoleValue, availableModels, {
+								const resolved = resolveModelRoleValue(fallbackRoleValue, roleModelCandidates(session), {
 									settings: this.ctx.settings,
 								});
 								const liveDiffers = !routedModelsAreEqual(session.model, resolved.model);
@@ -1359,7 +1357,10 @@ export class SelectorController {
 
 	/** The rewind selector (Esc Esc), its outline on the latest turn, or on entry `startAt` (a turn's Rewind to here…). */
 	showUserMessageSelector(startAt?: string): void {
-		const entries = this.ctx.sessionManager.getBranch().filter(isTranscriptEntry);
+		const entries = selectBranchEntries(
+			this.ctx.sessionManager,
+			metadata => metadata.type === "message" || metadata.type === "custom_message",
+		).filter(isTranscriptEntry);
 		if (entries.length === 0) {
 			this.ctx.showStatus("No messages to branch from");
 			return;
@@ -1598,7 +1599,10 @@ export class SelectorController {
 	showCopySelector(): void {
 		// The session on screen: a focused subagent's transcript, else the main one.
 		const session = this.ctx.viewSession;
-		const entries = session.sessionManager.getBranch().filter(isTranscriptEntry);
+		const entries = selectBranchEntries(
+			session.sessionManager,
+			metadata => metadata.type === "message" || metadata.type === "custom_message",
+		).filter(isTranscriptEntry);
 		if (entries.length === 0) {
 			this.ctx.showStatus("Nothing to copy yet.");
 			return;
@@ -1891,7 +1895,7 @@ export class SelectorController {
 			getSessionSpawns: () => null,
 			getPlanModeState: () => this.ctx.session.getPlanModeState(),
 		};
-		const askTool = new AskTool(toolSession);
+		const askTool = new AskTool(toolSession, { interactiveAnswer: true });
 		const context = this.ctx.session.buildAskReanswerContext(uiContext);
 		try {
 			return await askTool.execute("tree-reanswer", { html }, undefined, undefined, context);

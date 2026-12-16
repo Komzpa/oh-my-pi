@@ -9,16 +9,30 @@
  * role overrides like hub edits do. Roles still decided by another layer (a
  * `--config` overlay, a project config in global mode, or the global config in
  * project mode) are reported back instead of being silently kept.
+ *
+ * A preset may also carry a `settings` map (registered setting id → value). With
+ * `scope: "session"` the roles, `defaultThinkingLevel` and `settings` are written
+ * as runtime overrides of the session {@link Settings} only: no configuration file is written,
+ * subagents spawned afterwards read them through their settings overlay, and
+ * {@link clearSessionModelPreset} puts back exactly what the overrides displaced.
  */
 import type { Model } from "@oh-my-pi/pi-ai";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import type { ModelRoleLookup } from "@oh-my-pi/pi-tui/overlays/model-browser";
 import { AUTO_THINKING, type ConfiguredThinkingLevel, parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { AgentSession } from "../session/agent-session";
 import { cfgDefaultThinkingLevel } from "../session/settings";
-import { pickDefaultAvailableModel, resolveModelRoleValue, scopeAllowList } from "./model-resolver";
-import { cfgModelPresets, cfgModelRoleStorage, type ModelPreset } from "./model-settings";
+import {
+	normalizeModelPatternList,
+	pickDefaultAvailableModel,
+	resolveExplicitModelRole,
+	resolveModelRoleValue,
+	scopeAllowList,
+} from "./model-resolver";
+import { cfgModelPresets, cfgModelRoles, type ModelPreset } from "./model-settings";
+import { type AnySetting, lookup as lookupSetting } from "./registry";
 import type { Settings, SettingProvenance } from "./settings";
 
 /** Preset names: a letter, then letters, digits, `-` or `_` (the model hub's role-name rule). */
@@ -41,13 +55,39 @@ function parseModelPreset(raw: unknown): ModelPreset | string {
 		if (typeof value !== "string" || value.trim() === "") return `role \`${role}\` is not a model selector`;
 		modelRoles[role] = value;
 	}
+	const extra = raw.settings === undefined ? undefined : parsePresetSettings(raw.settings);
+	if (typeof extra === "string") return extra;
+	const preset: ModelPreset = { modelRoles };
+	if (extra) preset.settings = extra;
 	const level = raw.defaultThinkingLevel;
-	if (level === undefined) return { modelRoles };
+	if (level === undefined) return preset;
 	const thinking = typeof level === "string" ? parseConfiguredThinkingLevel(level) : undefined;
 	if (thinking === undefined || !isDefaultThinkingLevel(thinking)) {
 		return "`defaultThinkingLevel` is not a thinking level";
 	}
-	return { modelRoles, defaultThinkingLevel: thinking };
+	preset.defaultThinkingLevel = thinking;
+	return preset;
+}
+
+/** Keys owned by the preset's dedicated fields (or by presets themselves); `settings` may not set them. */
+const RESERVED_PRESET_SETTING_IDS = new Set(["modelRoles", "defaultThinkingLevel", "modelPresets"]);
+
+/** Validate a preset's `settings` map against the settings registry; an error string names the first bad entry. */
+function parsePresetSettings(raw: unknown): Record<string, unknown> | string {
+	if (!isRecord(raw)) return "`settings` is not a mapping";
+	const out: Record<string, unknown> = {};
+	for (const id of Object.keys(raw)) {
+		if (RESERVED_PRESET_SETTING_IDS.has(id)) return `\`settings.${id}\` is set by a dedicated preset field`;
+		const setting = lookupSetting(id);
+		if (!setting) return `\`settings\` names unknown setting \`${id}\``;
+		try {
+			setting.assertWritable(raw[id]);
+		} catch (error) {
+			return `\`settings.${id}\`: ${errorMessage(error)}`;
+		}
+		out[id] = raw[id];
+	}
+	return out;
 }
 
 function isDefaultThinkingLevel(
@@ -197,6 +237,8 @@ export type ModelPresetSwitchResult =
 			shadowed: ModelPresetShadowedRole[];
 			/** Set when another layer still decides `defaultThinkingLevel`, so it returns on reload. */
 			shadowedThinking: ModelPresetShadowedThinking | undefined;
+			/** Preset `settings` ids a global switch did not apply (they only apply with `scope: "session"`). */
+			skippedSettings: string[];
 	  }
 	| { kind: "missing" }
 	| { kind: "invalid"; reason: string }
@@ -207,12 +249,63 @@ export type ModelPresetSwitchResult =
 
 export type ModelPresetSession = Pick<
 	AgentSession,
-	"setModel" | "setThinkingLevel" | "getAvailableModels" | "scopedModels" | "modelRegistry"
->;
+	| "setModel"
+	| "setThinkingLevel"
+	| "getAvailableModels"
+	| "scopedModels"
+	| "scopedModelsFromSettings"
+	| "refreshScopedModels"
+	| "modelRegistry"
+> &
+	Partial<Pick<AgentSession, "sessionManager">>;
 
-function presetCandidates(session: ModelPresetSession): Model[] {
-	const scoped = session.scopedModels;
-	return scoped.length > 0 ? scopeAllowList(scoped) : session.getAvailableModels();
+/** Custom session entry recording the session preset in force (`name: null` once cleared). */
+export const SESSION_MODEL_PRESET_CUSTOM_TYPE = "session-model-preset";
+
+type SessionPresetRecorder = { appendCustomEntry(customType: string, data?: unknown): string };
+
+function recordSessionModelPreset(recorder: SessionPresetRecorder | undefined, name: string | null): void {
+	recorder?.appendCustomEntry(SESSION_MODEL_PRESET_CUSTOM_TYPE, { name });
+}
+
+/**
+ * Re-apply the session preset recorded in a resumed session's entries (the last record wins; `name: null`
+ * means cleared). Writes the runtime overrides only: the session file already holds the live model, and
+ * nothing new is recorded. Call before the first turn and before any subagent dispatch.
+ *
+ * @returns the restored name, or undefined when none was recorded, it was cleared, or the preset is gone/malformed.
+ */
+export function restoreSessionModelPreset(
+	settings: Settings,
+	entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
+	recorder?: SessionPresetRecorder,
+): string | undefined {
+	let name: string | null | undefined;
+	for (const entry of entries) {
+		if (entry.type !== "custom" || entry.customType !== SESSION_MODEL_PRESET_CUSTOM_TYPE) continue;
+		const data = entry.data;
+		name = isRecord(data) && typeof data.name === "string" ? data.name : null;
+	}
+	if (!name) return undefined;
+	const lookup = getModelPreset(settings, name);
+	if (lookup.kind !== "found") return undefined;
+	writeSessionPreset(settings, name, lookup.preset, recorder);
+	return name;
+}
+
+/**
+ * Models a role assignment may resolve to: an explicit session scope (`--models`), else the `enabledModels`
+ * allowlist with role aliases read through `roleLookup`, else every available model. A scope derived from
+ * `enabledModels` is skipped because a role change can outdate it.
+ */
+export function roleModelCandidates(
+	session: Pick<ModelPresetSession, "getAvailableModels" | "scopedModels" | "scopedModelsFromSettings">,
+	roleLookup?: ModelRoleLookup,
+): Model[] {
+	if (!session.scopedModelsFromSettings && session.scopedModels.length > 0) {
+		return scopeAllowList(session.scopedModels);
+	}
+	return session.getAvailableModels(roleLookup);
 }
 
 function errorMessage(error: unknown): string {
@@ -228,25 +321,25 @@ function pickAutomaticDefault(session: ModelPresetSession, candidates: Model[]):
 }
 
 /**
- * Where `default` lands once the preset is written: its model and thinking selector.
+ * Resolve a default model and thinking selector against the prospective role assignments.
  * Without an explicit `:level` on the selector, the preset's own `defaultThinkingLevel`
  * applies even when a higher layer still decides the setting — the switch is for this
  * session; the shadowing layer is reported separately.
  */
-function resolveLiveDefault(
-	settings: Settings,
+function resolvePresetDefault(
 	session: ModelPresetSession,
 	candidates: Model[],
 	preset: ModelPreset,
+	roleValue: string | undefined,
+	options: { settings: Settings; roleLookup: ModelRoleLookup },
 ): { model: Model; thinkingLevel: ConfiguredThinkingLevel | undefined } | string {
-	const roleValue = settings.getModelRole("default");
 	const fallbackLevel =
-		preset.defaultThinkingLevel ?? parseConfiguredThinkingLevel(cfgDefaultThinkingLevel.get(settings));
+		preset.defaultThinkingLevel ?? parseConfiguredThinkingLevel(cfgDefaultThinkingLevel.get(options.settings));
 	if (!roleValue) {
 		const model = pickAutomaticDefault(session, candidates);
 		return model ? { model, thinkingLevel: fallbackLevel } : "no model with configured credentials is available";
 	}
-	const resolved = resolveModelRoleValue(roleValue, candidates, { settings });
+	const resolved = resolveModelRoleValue(roleValue, candidates, options);
 	if (!resolved.model) return `default model \`${roleValue}\` is not available`;
 	if (!session.modelRegistry.hasConfiguredAuth(resolved.model)) {
 		return `no credentials for ${resolved.model.provider}/${resolved.model.id}`;
@@ -257,35 +350,117 @@ function resolveLiveDefault(
 	};
 }
 
-/** Write the preset's roles into the model hub's storage scope, clearing roles it leaves out. */
-function writePresetRoles(settings: Settings, preset: ModelPreset): void {
-	const project = cfgModelRoleStorage.get(settings) === "project";
-	const roles = new Set([...Object.keys(settings.getModelRoles()), ...Object.keys(preset.modelRoles)]);
-	if (project) {
-		for (const role of roles) {
-			const value = Object.hasOwn(preset.modelRoles, role) ? preset.modelRoles[role] : undefined;
-			if (value !== undefined) settings.setProjectModelRole(role, value);
-			else if (settings.getProjectModelRole(role) || settings.getModelRoleProvenance(role) === "runtime") {
-				settings.clearProjectModelRole(role);
+/** Where {@link applyModelPreset} writes: the config layers (default) or this session's runtime overrides only. */
+export type ModelPresetScope = "global" | "session";
+
+export interface ApplyModelPresetOptions {
+	scope?: ModelPresetScope;
+}
+
+/** A session preset in force: its name and the runtime-override values it displaced, in write order. */
+interface SessionPresetState {
+	name: string;
+	baseRoles: Record<string, string>;
+	recorder?: SessionPresetRecorder;
+	displaced: Array<{ setting: AnySetting; previous: unknown; softPin: boolean }>;
+}
+
+const sessionPresets = new WeakMap<Settings, SessionPresetState>();
+
+/** Name of the preset applied to this session with `scope: "session"`, if one is still in force. */
+export function getSessionModelPreset(settings: Settings): string | undefined {
+	return sessionPresets.get(settings)?.name;
+}
+
+function restoreDisplaced(settings: Settings, state: SessionPresetState): void {
+	for (const { setting, previous, softPin } of [...state.displaced].reverse()) {
+		if (softPin) {
+			setting.clearOverride(settings);
+			setting.pinDefault(settings);
+			continue;
+		}
+		if (previous === undefined) setting.clearOverride(settings);
+		else setting.override(settings, previous);
+	}
+}
+
+/**
+ * Remove the session preset: every runtime override it wrote goes back to the value (or absence) it had
+ * before, including overrides that existed beforehand (`--model`, extension writes). The live model is left
+ * alone. A recorded apply is followed by a cleared marker in the session file.
+ *
+ * @returns the cleared preset's name, or undefined when no session preset was active.
+ */
+export function clearSessionModelPreset(settings: Settings, recorder?: SessionPresetRecorder): string | undefined {
+	const state = sessionPresets.get(settings);
+	if (!state) return undefined;
+	sessionPresets.delete(settings);
+	restoreDisplaced(settings, state);
+	recordSessionModelPreset(recorder ?? state.recorder, null);
+	return state.name;
+}
+
+/** Write the preset as runtime overrides, first dropping a previous session preset so the baseline stays the original. */
+function writeSessionPreset(
+	settings: Settings,
+	name: string,
+	preset: ModelPreset,
+	recorder?: SessionPresetRecorder,
+): void {
+	clearSessionModelPreset(settings);
+	const state: SessionPresetState = {
+		name,
+		recorder,
+		baseRoles: Object.fromEntries(
+			Object.entries(settings.getModelRoles()).filter(
+				(entry): entry is [string, string] => typeof entry[1] === "string",
+			),
+		),
+		displaced: [],
+	};
+	const write = (setting: AnySetting, value: unknown) => {
+		state.displaced.push({
+			setting,
+			previous: settings.runtimeOverrideValue(setting),
+			softPin: settings.isRuntimeSoftPin(setting),
+		});
+		setting.override(settings, value);
+	};
+	try {
+		// A `null` entry hides a role a lower layer sets, matching a global switch that clears omitted roles.
+		// `default` is exempt: a runtime record override replaces the whole map, so dropping or nulling it would
+		// send the live switch to the automatic pick (first authed model). A preset without `default` carries
+		// the configured one over explicitly.
+		const roles: Record<string, string | null> = { ...preset.modelRoles };
+		const base = settings.getModelRoles();
+		for (const role of Object.keys(base)) {
+			if (Object.hasOwn(roles, role)) continue;
+			roles[role] = role === "default" ? base[role]! : null;
+		}
+		// Keep every configured alias required by the default before hiding omitted roles.
+		const pending = [roles.default];
+		const visited = new Set<string>();
+		while (pending.length) {
+			for (const selector of normalizeModelPatternList(pending.pop() ?? undefined)) {
+				const role = resolveExplicitModelRole(selector, settings);
+				if (!role || visited.has(role)) continue;
+				visited.add(role);
+				if (roles[role] == null && base[role]) roles[role] = base[role]!;
+				pending.push(roles[role]);
 			}
 		}
-	} else {
-		for (const role of roles) {
-			if (Object.hasOwn(preset.modelRoles, role)) {
-				settings.setModelRole(role, preset.modelRoles[role]);
-				continue;
-			}
-			// Skip roles neither the global layer nor a runtime override owns:
-			// deleting them would dirty the save queue without changing anything.
-			if (settings.getGlobalModelRole(role) === undefined && settings.getModelRoleProvenance(role) !== "runtime") {
-				continue;
-			}
-			settings.setModelRole(role, undefined);
+
+		write(cfgModelRoles, roles);
+		if (preset.defaultThinkingLevel !== undefined) write(cfgDefaultThinkingLevel, preset.defaultThinkingLevel);
+		for (const [id, value] of Object.entries(preset.settings ?? {})) {
+			const setting = lookupSetting(id);
+			if (setting) write(setting, value);
 		}
+	} catch (error) {
+		restoreDisplaced(settings, state);
+		throw error;
 	}
-	if (preset.defaultThinkingLevel !== undefined) {
-		cfgDefaultThinkingLevel.set(settings, preset.defaultThinkingLevel);
-	}
+	sessionPresets.set(settings, state);
 }
 
 function shadowedRoles(settings: Settings, preset: ModelPreset): ModelPresetShadowedRole[] {
@@ -311,21 +486,24 @@ function shadowedThinking(settings: Settings, preset: ModelPreset): ModelPresetS
 }
 
 /**
- * Apply preset `name`: persist its roles and thinking level, then switch the
- * live session to the resulting default model and thinking level.
+ * Apply preset `name`: persist its roles and thinking level (or, with
+ * `scope: "session"`, write them plus the preset's `settings` as runtime
+ * overrides that are never persisted), then switch the live session to the
+ * resulting default model and thinking level.
  *
- * The preset's own default is checked before anything is written, so a preset
- * whose model is gone leaves settings untouched. A live switch that still fails
- * afterwards is reported as `failed`, never as a completed switch.
+ * Both the preset's own default and the effective default are checked against
+ * the prospective scope before anything is written. A live switch that still
+ * fails afterwards is reported as `failed`, never as a completed switch.
  */
 export async function applyModelPreset(
 	settings: Settings,
 	session: ModelPresetSession,
 	name: string,
+	options: ApplyModelPresetOptions = {},
 ): Promise<ModelPresetSwitchResult> {
 	const release = await acquireModelRoleMutation();
 	try {
-		return await applyModelPresetLocked(settings, session, name);
+		return await applyModelPresetLocked(settings, session, name, options.scope ?? "global");
 	} finally {
 		release();
 	}
@@ -335,41 +513,58 @@ async function applyModelPresetLocked(
 	settings: Settings,
 	session: ModelPresetSession,
 	name: string,
+	scope: ModelPresetScope,
 ): Promise<ModelPresetSwitchResult> {
 	const lookup = getModelPreset(settings, name);
 	if (lookup.kind !== "found") return lookup;
 	const { preset } = lookup;
-	const candidates = presetCandidates(session);
-
-	const presetDefault = Object.hasOwn(preset.modelRoles, "default") ? preset.modelRoles.default : undefined;
-	if (presetDefault) {
-		// Resolve against the preset's own roles overlaid on the current ones:
-		// a default written as an alias (`@slow`) must see the state the write
-		// produces, not the current roles.
-		const roleLookup = {
-			getModelRole: (role: string) =>
-				Object.hasOwn(preset.modelRoles, role) ? preset.modelRoles[role] : settings.getModelRole(role),
-		};
-		const resolved = resolveModelRoleValue(presetDefault, candidates, { settings, roleLookup });
-		if (!resolved.model)
-			return { kind: "unavailable", reason: `default model \`${presetDefault}\` is not available` };
-		if (!session.modelRegistry.hasConfiguredAuth(resolved.model)) {
-			return {
-				kind: "unavailable",
-				reason: `no credentials for ${resolved.model.provider}/${resolved.model.id}`,
-			};
+	let prospective: Settings;
+	if (scope === "session") {
+		// Resolve against a detached overlay holding the roles, thinking level and settings the write will produce.
+		const preview = settings.overlay({});
+		const previous = sessionPresets.get(settings);
+		if (previous) {
+			restoreDisplaced(preview, previous);
+			cfgModelRoles.override(preview, previous.baseRoles);
 		}
-	} else if (!pickAutomaticDefault(session, candidates)) {
-		// No `default` to apply and nothing to fall back to: refuse before writing.
-		return { kind: "unavailable", reason: "no model with configured credentials is available" };
+		writeSessionPreset(preview, name, preset);
+		prospective = preview;
+	} else {
+		prospective = settings.previewModelRoles(preset.modelRoles);
+	}
+	const roleLookup: ModelRoleLookup = prospective;
+	const candidates = roleModelCandidates(session, roleLookup);
+	const options = { settings: scope === "session" ? prospective : settings, roleLookup };
+	const presetDefault = Object.hasOwn(preset.modelRoles, "default") ? preset.modelRoles.default : undefined;
+	const effectiveDefault = roleLookup.getModelRole("default");
+	if (presetDefault && presetDefault !== effectiveDefault) {
+		const result = resolvePresetDefault(session, candidates, preset, presetDefault, options);
+		if (typeof result === "string") return { kind: "unavailable", reason: result };
+	}
+	const live = resolvePresetDefault(session, candidates, preset, effectiveDefault, options);
+	if (typeof live === "string") {
+		// When another layer will still decide `default`, name it: the user never chose that model in the preset.
+		const reason =
+			effectiveDefault !== undefined && effectiveDefault !== presetDefault
+				? `${live} (default set by ${SOURCE_LABELS[prospective.getModelRoleProvenance("default")]})`
+				: live;
+		return { kind: "unavailable", reason };
 	}
 
-	writePresetRoles(settings, preset);
-	const shadowed = shadowedRoles(settings, preset);
+	if (scope === "session") {
+		writeSessionPreset(settings, name, preset, session.sessionManager);
+		recordSessionModelPreset(session.sessionManager, name);
+	} else {
+		settings.replaceModelRoles(preset.modelRoles);
+		if (preset.defaultThinkingLevel !== undefined) {
+			cfgDefaultThinkingLevel.set(settings, preset.defaultThinkingLevel);
+		}
+	}
+	if (session.scopedModelsFromSettings) await session.refreshScopedModels();
+	const shadowed = shadowedRoles(settings, preset).filter(
+		entry => scope !== "session" || Object.hasOwn(preset.modelRoles, entry.role),
+	);
 	const thinkingShadow = shadowedThinking(settings, preset);
-
-	const live = resolveLiveDefault(settings, session, candidates, preset);
-	if (typeof live === "string") return { kind: "failed", reason: live, shadowed };
 	try {
 		await session.setModel(live.model, "default", { persist: false });
 	} catch (error) {
@@ -386,6 +581,17 @@ async function applyModelPresetLocked(
 		thinkingLevel: live.thinkingLevel,
 		shadowed,
 		shadowedThinking: thinkingShadow,
+		skippedSettings: scope === "session" ? [] : Object.keys(preset.settings ?? {}),
+	};
+}
+
+/** The session-preset actions the extension host exposes, bound to one live session. */
+export function createSessionModelPresetActions(session: Pick<AgentSession, "settings"> & ModelPresetSession) {
+	return {
+		applySessionModelPreset: (name: string) =>
+			applyModelPreset(session.settings, session, name, { scope: "session" }),
+		clearSessionModelPreset: () => clearSessionModelPreset(session.settings, session.sessionManager),
+		getSessionModelPreset: () => getSessionModelPreset(session.settings),
 	};
 }
 
@@ -416,7 +622,12 @@ export function isCleanModelPresetSwitch(result: ModelPresetSwitchResult): boole
 }
 
 /** Short summary of a switch outcome for status lines and command output. */
-export function formatModelPresetSwitch(name: string, result: ModelPresetSwitchResult): string {
+export function formatModelPresetSwitch(
+	name: string,
+	result: ModelPresetSwitchResult,
+	scope: ModelPresetScope = "global",
+): string {
+	const forSession = scope === "session" ? " for this session" : "";
 	switch (result.kind) {
 		case "missing":
 			return `Preset not found: ${name}`;
@@ -425,13 +636,17 @@ export function formatModelPresetSwitch(name: string, result: ModelPresetSwitchR
 		case "unavailable":
 			return `Preset "${name}" not applied: ${result.reason}`;
 		case "failed":
-			return `Preset "${name}" roles saved, but the model was not switched: ${result.reason}`;
+			return `Preset "${name}" roles ${scope === "session" ? "applied" : "saved"}, but the model was not switched: ${result.reason}`;
 		case "switched": {
 			const thinking = result.thinkingLevel ? ` · ${result.thinkingLevel}` : "";
 			const model = `${result.model.provider}/${result.model.id}${thinking}`;
 			const elsewhere = describeShadowedRoles(result.shadowed, result.shadowedThinking);
-			if (elsewhere.length === 0) return `Switched to preset "${name}" (${model})`;
-			return `Switched to preset "${name}" (${model}); still set elsewhere: ${elsewhere.join("; ")}`;
+			const skipped =
+				result.skippedSettings.length > 0
+					? `; settings not applied (session scope only): ${result.skippedSettings.join(", ")}`
+					: "";
+			if (elsewhere.length === 0) return `Switched to preset "${name}"${forSession} (${model})${skipped}`;
+			return `Switched to preset "${name}"${forSession} (${model}); still set elsewhere: ${elsewhere.join("; ")}${skipped}`;
 		}
 	}
 }

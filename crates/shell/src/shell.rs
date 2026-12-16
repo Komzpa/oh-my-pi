@@ -49,6 +49,8 @@ use crate::{
 
 /// A live engine session and the filesystem it runs on.
 struct ShellSessionCore {
+	/// Setup and the first execution share one tool-call boundary.
+	init_limit: Option<Arc<omp_vcs::process_limit::ToolProcessLimit>>,
 	session:    Session,
 	/// The engine's filesystem slot (shared with the session's host). Each run
 	/// installs a cancellation-scoped view of the session filesystem, or of
@@ -58,6 +60,16 @@ struct ShellSessionCore {
 	filesystem: Fs,
 	/// The shell's working directory after the last command.
 	cwd:        BString,
+	/// `errexit` was on when the last run ended.
+	errexit:    bool,
+}
+
+impl ShellSessionCore {
+	/// Record where a finished run left the shell.
+	fn track(&mut self, outcome: &RunOutcome) {
+		self.cwd.clone_from(&outcome.cwd);
+		self.errexit = outcome.errexit;
+	}
 }
 
 #[derive(Clone, Default)]
@@ -143,6 +155,7 @@ async fn requested_cwd(core: &ShellSessionCore, cwd: Option<&str>) -> Result<Opt
 #[derive(Clone)]
 struct ShellConfig {
 	session_env:   Option<HashMap<String, String>>,
+	unset_env:     Option<Vec<String>>,
 	snapshot_path: Option<String>,
 	minimizer:     Option<minimizer::MinimizerConfig>,
 	filesystem:    Fs,
@@ -154,6 +167,8 @@ struct ShellConfig {
 #[derive(Debug, Clone, Default)]
 pub struct ShellOptions {
 	pub session_env:   Option<HashMap<String, String>>,
+	/// Remove these session bindings before and after snapshot sourcing.
+	pub unset_env:     Option<Vec<String>>,
 	pub snapshot_path: Option<String>,
 	pub minimizer:     Option<minimizer::MinimizerOptions>,
 	/// Filesystem backing every run of the session (native by default).
@@ -219,6 +234,12 @@ pub struct ShellRunResult {
 	pub timed_out:   bool,
 	pub minimized:   Option<MinimizerResult>,
 	pub working_dir: Option<String>,
+	/// The command ended in another directory than it started in (a `cd` in
+	/// it); a later command that passes `cwd` starts there instead.
+	pub moved_cwd:   bool,
+	/// The command ended with `errexit` on; the next command starts with it
+	/// off.
+	pub errexit:     bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -227,6 +248,8 @@ pub struct ShellExecuteOptions {
 	pub cwd:           Option<String>,
 	pub env:           Option<HashMap<String, String>>,
 	pub session_env:   Option<HashMap<String, String>>,
+	/// Remove these session bindings before and after snapshot sourcing.
+	pub unset_env:     Option<Vec<String>>,
 	pub timeout_ms:    Option<u32>,
 	pub snapshot_path: Option<String>,
 	pub minimizer:     Option<minimizer::MinimizerOptions>,
@@ -271,6 +294,7 @@ impl Shell {
 		let config = match options {
 			None => ShellConfig {
 				session_env:   None,
+				unset_env:     None,
 				snapshot_path: None,
 				minimizer:     None,
 				filesystem:    Fs::native(),
@@ -283,6 +307,7 @@ impl Shell {
 					.map(minimizer::MinimizerConfig::from_options);
 				ShellConfig {
 					session_env: opt.session_env,
+					unset_env: opt.unset_env,
 					snapshot_path: opt.snapshot_path,
 					minimizer,
 					filesystem: opt.filesystem,
@@ -310,6 +335,7 @@ impl Shell {
 			minimizer:     None,
 			filesystem:    options.filesystem,
 			seed:          None,
+			unset_env:     options.unset_env,
 		});
 		shell.process = true;
 		shell
@@ -456,6 +482,7 @@ pub async fn execute_shell(
 		.map(minimizer::MinimizerConfig::from_options);
 	let config = ShellConfig {
 		session_env:   options.session_env,
+		unset_env:     options.unset_env,
 		snapshot_path: options.snapshot_path,
 		minimizer:     minimizer.clone(),
 		filesystem:    options.filesystem,
@@ -499,6 +526,7 @@ pub async fn execute_shell_streams(
 ) -> Result<ShellExecuteResult> {
 	let config = ShellConfig {
 		session_env:   options.session_env,
+		unset_env:     options.unset_env,
 		snapshot_path: options.snapshot_path,
 		minimizer:     None,
 		filesystem:    options.filesystem,
@@ -549,9 +577,28 @@ struct CommandResult {
 	status:      i32,
 	minimized:   Option<MinimizerResult>,
 	working_dir: String,
+	moved_cwd:   bool,
+	errexit:     bool,
 }
 
 impl CommandResult {
+	/// How a command that started in `started_in` ended, as `session` now
+	/// stands.
+	fn ended(
+		session: &ShellSessionCore,
+		started_in: &[u8],
+		status: i32,
+		minimized: Option<MinimizerResult>,
+	) -> Self {
+		Self {
+			status,
+			minimized,
+			working_dir: session.cwd.to_str_lossy().into_owned(),
+			moved_cwd: session.cwd != started_in,
+			errexit: session.errexit,
+		}
+	}
+
 	fn into_run_result(self) -> ShellRunResult {
 		ShellRunResult {
 			exit_code:   Some(self.status),
@@ -559,6 +606,8 @@ impl CommandResult {
 			timed_out:   false,
 			minimized:   self.minimized,
 			working_dir: Some(self.working_dir),
+			moved_cwd:   self.moved_cwd,
+			errexit:     self.errexit,
 		}
 	}
 }
@@ -571,6 +620,8 @@ const fn cancelled_result(reason: AbortReason) -> ShellRunResult {
 		timed_out:   matches!(reason, AbortReason::Timeout),
 		minimized:   None,
 		working_dir: None,
+		moved_cwd:   false,
+		errexit:     false,
 	}
 }
 
@@ -969,7 +1020,12 @@ async fn create_session_as(
 		runtime.clone(),
 		mounts,
 	);
-	let vars = session_vars(config);
+	let mut vars = session_vars(config);
+	if let Some(keys) = &config.unset_env {
+		for key in keys {
+			vars.remove(normalize_inherited_env_key(key));
+		}
+	}
 	let has_env_var = vars.contains_key("env");
 	let env = vars
 		.into_iter()
@@ -994,7 +1050,14 @@ async fn create_session_as(
 		None => Session::new(session_config),
 	}
 	.map_err(|err| Error::msg(format!("Failed to initialize shell: {err}")))?;
-	let mut core = ShellSessionCore { session, slot, filesystem: config.filesystem.clone(), cwd };
+	let mut core = ShellSessionCore {
+		init_limit: Some(Arc::default()),
+		session,
+		slot,
+		filesystem: config.filesystem.clone(),
+		cwd,
+		errexit: false,
+	};
 
 	// A seed already holds both.
 	if config.seed.is_none() {
@@ -1009,6 +1072,20 @@ async fn create_session_as(
 				.await
 				.map_err(|err| Error::msg(format!("Failed to source snapshot: {err}")))?;
 		}
+	}
+	if let Some(keys) = &config.unset_env {
+		// Remove imported bindings directly; names never become shell code.
+		let options = RunOptions {
+			unset_env: keys
+				.iter()
+				.map(|key| BString::from(normalize_inherited_env_key(key)))
+				.collect(),
+			..RunOptions::new(":")
+		};
+		core
+			.session
+			.run_with(options, null_stdio()?, cancel.clone())
+			.await?;
 	}
 	restore_session_filesystem(&core);
 	if cancel.is_cancelled() {
@@ -1065,11 +1142,12 @@ async fn run_process_command(
 	install_run_filesystem(session, options, &cancel_token);
 	let result: Result<CommandResult> = async {
 		let cwd = requested_cwd(session, options.cwd.as_deref()).await?;
-		let scope = CommandScope {
+		let started_in = cwd.clone().unwrap_or_else(|| session.cwd.clone());
+		let scope = CommandScope::new(
+			session.init_limit.take().unwrap_or_default(),
 			options,
-			env: command_env(options.env.as_ref()),
-			cancel: cancel_token.clone(),
-		};
+			cancel_token.clone(),
+		);
 		let mut command = options.command.clone();
 		ensure_trailing_newline_for_heredoc(&mut command);
 		let run = scope.run_options(command, cwd, None);
@@ -1078,7 +1156,7 @@ async fn run_process_command(
 			.run_with(run, process_stdio(), cancel_token.clone())
 			.await;
 		if let Ok(outcome) = &result {
-			session.cwd.clone_from(&outcome.cwd);
+			session.track(outcome);
 		}
 		if let Err(err) = drain_dropped_files(&session.slot, &cancel_token).await
 			&& let Some(mut stderr) = process_stdio().stderr
@@ -1086,11 +1164,7 @@ async fn run_process_command(
 			report_close_failure(&mut stderr, &err, &mut result);
 		}
 		let outcome = result.map_err(|err| Error::msg(format!("Shell execution failed: {err}")))?;
-		Ok(CommandResult {
-			status:      outcome.status,
-			minimized:   None,
-			working_dir: session.cwd.to_str_lossy().into_owned(),
-		})
+		Ok(CommandResult::ended(session, &started_in, outcome.status, None))
 	}
 	.await;
 	restore_session_filesystem(session);
@@ -1105,9 +1179,13 @@ async fn run_setup(
 ) -> Result<()> {
 	let outcome = core
 		.session
-		.run_with(RunOptions::new(command), null_stdio()?, cancel.clone())
+		.run_with(
+			RunOptions { process_limit: core.init_limit.clone(), ..RunOptions::new(command) },
+			null_stdio()?,
+			cancel.clone(),
+		)
 		.await?;
-	core.cwd = outcome.cwd;
+	core.track(&outcome);
 	Ok(())
 }
 
@@ -1128,11 +1206,27 @@ fn is_macos_malloc_stack_logging_var(key: &str) -> bool {
 	matches!(key, "MallocStackLogging" | "MallocStackLoggingNoCompact")
 }
 
+/// Node's IPC channel pointers describe the agent's own worker channel. A
+/// tool-call child that inherits them misinterprets fd 3 as its control
+/// channel — `bun run` inside a bash tool call then dies with
+/// `EBADF: Bad file descriptor (posix_spawn())`. Windows env names are
+/// case-insensitive, so `node_channel_fd` binds there like `NODE_CHANNEL_FD`.
+#[cfg(windows)]
+pub fn is_node_ipc_channel_var(key: &str) -> bool {
+	key.eq_ignore_ascii_case("NODE_CHANNEL_FD")
+		|| key.eq_ignore_ascii_case("NODE_CHANNEL_SERIALIZATION_MODE")
+}
+
+#[cfg(not(windows))]
+pub fn is_node_ipc_channel_var(key: &str) -> bool {
+	matches!(key, "NODE_CHANNEL_FD" | "NODE_CHANNEL_SERIALIZATION_MODE")
+}
+
 fn should_skip_env_var(key: &str) -> bool {
 	if key.starts_with("BASH_FUNC_") && key.ends_with("%%") {
 		return true;
 	}
-	if is_macos_malloc_stack_logging_var(key) {
+	if is_macos_malloc_stack_logging_var(key) || is_node_ipc_channel_var(key) {
 		return true;
 	}
 
@@ -1215,12 +1309,30 @@ struct CommandRunOutput {
 
 /// What every session run of one command shares.
 struct CommandScope<'a> {
-	options: &'a ShellRunConfig,
-	env:     Vec<(BString, BString)>,
-	cancel:  CancellationToken,
+	process_limit: Arc<omp_vcs::process_limit::ToolProcessLimit>,
+	options:       &'a ShellRunConfig,
+	env:           Vec<(BString, BString)>,
+	cancel:        CancellationToken,
+	/// No run of the command has started yet: the first turns `errexit`
+	/// off, so an earlier command's `set -e` never stops this one.
+	first_run:     AtomicBool,
 }
 
-impl CommandScope<'_> {
+impl<'a> CommandScope<'a> {
+	fn new(
+		process_limit: Arc<omp_vcs::process_limit::ToolProcessLimit>,
+		options: &'a ShellRunConfig,
+		cancel: CancellationToken,
+	) -> Self {
+		Self {
+			process_limit,
+			options,
+			env: command_env(options.env.as_ref()),
+			cancel,
+			first_run: AtomicBool::new(true),
+		}
+	}
+
 	/// The session run of `command`; `cwd` moves the shell first.
 	fn run_options(
 		&self,
@@ -1229,6 +1341,8 @@ impl CommandScope<'_> {
 		reported_error: Option<Arc<AtomicBool>>,
 	) -> RunOptions {
 		RunOptions {
+			process_limit: Some(Arc::clone(&self.process_limit)),
+			unset_env: Vec::new(),
 			command,
 			env: self.env.clone(),
 			cwd,
@@ -1250,6 +1364,7 @@ impl CommandScope<'_> {
 				.trace
 				.as_ref()
 				.map(|trace| Arc::clone(trace) as Arc<dyn crate::bash::EventSink>),
+			reset_errexit: self.first_run.swap(false, Ordering::Relaxed),
 		}
 	}
 }
@@ -1374,8 +1489,9 @@ async fn run_shell_command_in_filesystem(
 	cancel_token: CancellationToken,
 ) -> Result<CommandResult> {
 	let cwd = requested_cwd(session, options.cwd.as_deref()).await?;
+	let started_in = cwd.clone().unwrap_or_else(|| session.cwd.clone());
 	let scope =
-		CommandScope { options, env: command_env(options.env.as_ref()), cancel: cancel_token };
+		CommandScope::new(session.init_limit.take().unwrap_or_default(), options, cancel_token);
 
 	let minimizer_mode = if let Some(config) = options.minimizer.as_ref() {
 		minimizer::engine::mode_for(&options.command, config)
@@ -1392,7 +1508,7 @@ async fn run_shell_command_in_filesystem(
 		},
 	};
 
-	Ok(CommandResult { status, minimized, working_dir: session.cwd.to_str_lossy().into_owned() })
+	Ok(CommandResult::ended(session, &started_in, status, minimized))
 }
 
 async fn run_shell_command_single(
@@ -1693,7 +1809,7 @@ async fn run_shell_command_once(
 		.run_with(run, stdio, cancel_token.clone())
 		.await;
 	if let Ok(outcome) = &result {
-		session.cwd.clone_from(&outcome.cwd);
+		session.track(outcome);
 	}
 
 	if let Err(err) = drain_dropped_files(&session.slot, &cancel_token).await {
@@ -1781,11 +1897,12 @@ async fn run_shell_command_streams_in_filesystem(
 	cancel_token: CancellationToken,
 ) -> Result<CommandResult> {
 	let cwd = requested_cwd(session, options.cwd.as_deref()).await?;
-	let scope = CommandScope {
+	let started_in = cwd.clone().unwrap_or_else(|| session.cwd.clone());
+	let scope = CommandScope::new(
+		session.init_limit.take().unwrap_or_default(),
 		options,
-		env: command_env(options.env.as_ref()),
-		cancel: cancel_token.clone(),
-	};
+		cancel_token.clone(),
+	);
 
 	let (stdout_reader, stdout_writer) = pipe_to_files("stdout")?;
 	let (stderr_reader, stderr_writer) = pipe_to_files("stderr")?;
@@ -1832,7 +1949,7 @@ async fn run_shell_command_streams_in_filesystem(
 		.run_with(run, stdio, cancel_token.clone())
 		.await;
 	if let Ok(outcome) = &result {
-		session.cwd.clone_from(&outcome.cwd);
+		session.track(outcome);
 	}
 
 	if let Err(err) = drain_dropped_files(&session.slot, &cancel_token).await {
@@ -1901,11 +2018,7 @@ async fn run_shell_command_streams_in_filesystem(
 	let _ = cancel_bridge.await;
 
 	let outcome = result.map_err(|err| Error::msg(format!("Shell execution failed: {err}")))?;
-	Ok(CommandResult {
-		status:      outcome.status,
-		minimized:   None,
-		working_dir: session.cwd.to_str_lossy().into_owned(),
-	})
+	Ok(CommandResult::ended(session, &started_in, outcome.status, None))
 }
 
 async fn read_output_bytes(
