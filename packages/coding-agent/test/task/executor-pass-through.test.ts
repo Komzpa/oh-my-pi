@@ -48,7 +48,7 @@ function createMockSession(
 		agent: { state: { systemPrompt: ["test"] } },
 		model: undefined,
 		extensionRunner: undefined,
-		sessionManager: { appendSessionInit: () => {} },
+		sessionManager: { appendSessionInit: () => {}, appendCustomEntry: () => {} },
 		getActiveToolNames: () => ["read", "yield"],
 		getEnabledToolNames: () => ["read", "yield"],
 		subscribe: (listener: (event: AgentSessionEvent) => void) => {
@@ -151,6 +151,42 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 			expect(failed.error).toContain("inspect git diff/status");
 		} finally {
 			await fs.promises.rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("allows concurrent parent checkout changes when read-only reads are outside any git repo", async () => {
+		const cwd = await fs.promises.mkdtemp(path.join(os.tmpdir(), "readonly-ext-parent-"));
+		const external = await fs.promises.mkdtemp(path.join(os.tmpdir(), "readonly-ext-reads-"));
+		try {
+			await Bun.$`git init -q ${cwd}`.quiet();
+			await Bun.$`git -C ${cwd} config user.email test@example.com`.quiet();
+			await Bun.$`git -C ${cwd} config user.name Test`.quiet();
+			await Bun.write(path.join(cwd, "tracked.txt"), "original");
+			await Bun.$`git -C ${cwd} add tracked.txt`.quiet();
+			await Bun.$`git -C ${cwd} commit -qm init`.quiet();
+			const head = (await Bun.$`git -C ${cwd} rev-parse HEAD`.text()).trim();
+			const artifact = path.join(external, "ownership.json");
+			await Bun.write(artifact, "{}");
+
+			const session = createMockSession(async ({ emit }) => {
+				// Simulate unrelated autosync edit + commit in the parent repo during audit.
+				await Bun.write(path.join(cwd, "tracked.txt"), "autosynced");
+				await Bun.$`git -C ${cwd} add tracked.txt && git -C ${cwd} commit -qm autosync`.quiet();
+				emitYield(emit);
+			});
+			vi.spyOn(sdkModule, "createAgentSession").mockResolvedValue(createSessionResult(session));
+			const passed = await runSubprocess({
+				...baseOptions,
+				cwd,
+				id: "read-only-external-reads",
+				verifiedWorkspace: { repo: cwd, cwd, head, reads: [artifact], resources: [] },
+				agent: { ...baseAgent, readOnly: true, tools: ["bash", "yield"] },
+			});
+			expect(passed.error).toBeUndefined();
+			expect(passed.exitCode).toBe(0);
+		} finally {
+			await fs.promises.rm(cwd, { recursive: true, force: true });
+			await fs.promises.rm(external, { recursive: true, force: true });
 		}
 	});
 

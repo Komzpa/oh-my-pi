@@ -906,6 +906,7 @@ function buildExecutorOptions(
 	return {
 		cwd: request.verifiedWorkspace?.cwd ?? session.cwd,
 		verifiedWorkspace: request.verifiedWorkspace,
+		explicitWorkspace: request.workspace !== undefined,
 		costGate: session.costGate,
 		additionalDirectories: request.workspace !== undefined ? undefined : session.additionalDirectories,
 		getApiKey: session.getApiKey,
