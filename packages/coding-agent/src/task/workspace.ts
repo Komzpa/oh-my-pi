@@ -6,6 +6,7 @@ import type { TaskWorkspace, VerifiedTaskWorkspace } from "@oh-my-pi/pi-tui/tool
 import type { SessionManager } from "../session/session-manager";
 import { ensureIsolation, getRepoRoot } from "./worktree";
 import { nativeWorkspace, type IsolationWorkspace, type OpenWorkspace } from "./isolation-runner";
+import { discoverGitRepoForPath } from "./read-only-guard";
 import workspaceTemplate from "./workspace.md" with { type: "text" };
 
 export type { TaskWorkspace, VerifiedTaskWorkspace } from "@oh-my-pi/pi-tui/tools/task";
@@ -145,7 +146,12 @@ export async function prepareTaskWorkspace(input: {
 export async function validateTaskWorkspace(record: VerifiedTaskWorkspace): Promise<void> {
 	await absoluteExisting(record.cwd, "workspace.path");
 	for (const entry of record.reads) await absoluteExisting(entry, "reads");
-	if (record.head) {
+	const skipInheritedReadOnlyHeadPin =
+		record.resources.length === 0 &&
+		record.cwd === record.repo &&
+		record.reads.length > 0 &&
+		record.reads.every(entry => discoverGitRepoForPath(entry)?.info().repoRoot !== record.repo);
+	if (record.head && !skipInheritedReadOnlyHeadPin) {
 		const actual = await vcs.git(record.cwd)?.headSha();
 		if (actual !== record.head)
 			refusal(

@@ -11,7 +11,7 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { revivePersistedSubagent, type PersistedReviveSpec } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
-import { persistTaskWorkspace } from "@oh-my-pi/pi-coding-agent/task/workspace";
+import { persistTaskWorkspace, validateTaskWorkspace } from "@oh-my-pi/pi-coding-agent/task/workspace";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { VerifiedTaskWorkspace } from "@oh-my-pi/pi-tui/tools/task";
 
@@ -252,4 +252,17 @@ it.each([false, true])("scopes executor discovery to the actual workspace (forei
 	expect(options.workspaceTree).toEqual(foreign ? undefined : tree);
 	expect(options.preloadedExtensionPaths).toEqual(foreign ? undefined : ["/parent-extension.ts"]);
 	expect(options.rules).toEqual(foreign ? undefined : []);
+});
+
+it("allows moved HEAD for read-only inherited workspace when all reads are outside repo, but refuses when a read is inside", async () => {
+	const insideRead = path.join(repo, "inside.txt");
+	await Bun.write(insideRead, "tracked");
+	await $`git -C ${repo} commit -q --allow-empty -m moved`.quiet();
+	const actual = (await $`git -C ${repo} rev-parse HEAD`.quiet().text()).trim();
+	const externalReadOnly: VerifiedTaskWorkspace = { ...record, resources: [], reads: [read] };
+	await expect(validateTaskWorkspace(externalReadOnly)).resolves.toBeUndefined();
+	const insideReadOnly: VerifiedTaskWorkspace = { ...record, resources: [], reads: [insideRead] };
+	await expect(validateTaskWorkspace(insideReadOnly)).rejects.toThrow(
+		`workspace.path HEAD: expected ${record.head}; actual ${JSON.stringify(actual)}`,
+	);
 });

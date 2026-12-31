@@ -153,7 +153,42 @@ import { existingSubagentWorkerPool, subagentWorkerPool } from "../thread/subage
 import { buildNamedToolChoice } from "../utils/tool-choice";
 import type { WorkspaceTree } from "../workspace-tree";
 import { pendingWorkerAsks, workerAskDefaultWaitMs } from "./worker-questions";
-import { createReadOnlyGuard } from "./read-only-guard";
+import { createReadOnlyGuard, type ReadOnlyGuardOptions } from "./read-only-guard";
+
+function readOnlyGuardOptions(
+	verifiedWorkspace?: VerifiedTaskWorkspace,
+	explicitWorkspace?: boolean,
+): ReadOnlyGuardOptions | undefined {
+	if (!verifiedWorkspace && !explicitWorkspace) return undefined;
+	return {
+		reads: verifiedWorkspace?.reads,
+		explicitWorkspace:
+			explicitWorkspace === true ||
+			(verifiedWorkspace !== undefined && verifiedWorkspace.cwd !== verifiedWorkspace.repo),
+	};
+}
+
+function sessionVerifiedWorkspace(
+	manager: { getEntries?: () => unknown[] } | undefined,
+): VerifiedTaskWorkspace | undefined {
+	if (typeof manager?.getEntries !== "function") return undefined;
+	for (const entry of manager.getEntries()) {
+		if (
+			entry &&
+			typeof entry === "object" &&
+			"type" in entry &&
+			entry.type === "custom" &&
+			"customType" in entry &&
+			entry.customType === "verified-task-workspace" &&
+			"data" in entry &&
+			entry.data &&
+			typeof entry.data === "object"
+		) {
+			return entry.data as VerifiedTaskWorkspace;
+		}
+	}
+	return undefined;
+}
 import { isReadOnlyDispatch } from "./read-only-policy";
 import { isCompletionProbeEnabled, startCompletionProbe } from "./completion-probe";
 import { appendToolResult, createTaskWidgetInputs, TOOLS_SOURCE_LABEL } from "./widget-inputs";
@@ -579,6 +614,8 @@ export interface ExecutorOptions {
 	peerTask?: string;
 	cwd: string;
 	verifiedWorkspace?: VerifiedTaskWorkspace;
+	/** Whether the caller explicitly supplied `workspace` (not persisted on `VerifiedTaskWorkspace`). */
+	explicitWorkspace?: boolean;
 	/** Cost gate of the parent session tree; the subagent's requests count toward it. */
 	costGate?: CostGateApi;
 	/** Additional workspace directories to seed on the subagent session (multi-root). */
@@ -4017,7 +4054,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				.join("\n\n") || "IRC follow-up";
 		const turnStartTime = Date.now();
 		const readOnlyGuard = isReadOnlyDispatch(agent)
-			? createReadOnlyGuard(session.sessionManager.getCwd())
+			? createReadOnlyGuard(
+					session.sessionManager.getCwd(),
+					readOnlyGuardOptions(sessionVerifiedWorkspace(session.sessionManager)),
+				)
 			: undefined;
 		const checkReadOnly = async () => (await readOnlyGuard)?.();
 		const previousAssistant = session.getLastAssistantMessage();
@@ -4670,7 +4710,10 @@ async function driveFollowUpTurn(
 	};
 	await acquireOwnership();
 	const checkReadOnly = isReadOnlyDispatch(agent)
-		? await createReadOnlyGuard(session.sessionManager.getCwd())
+		? await createReadOnlyGuard(
+				session.sessionManager.getCwd(),
+				readOnlyGuardOptions(sessionVerifiedWorkspace(session.sessionManager)),
+			)
 		: undefined;
 	// Revalidate until the worker survives an install round-trip unchanged: the
 	// waits/rebuild above can outlast the idle TTL, letting park() detach this
@@ -6706,7 +6749,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		};
 	};
 
-	const checkReadOnly = isReadOnlyDispatch(agent) ? await createReadOnlyGuard(cwd) : undefined;
+	const checkReadOnly = isReadOnlyDispatch(agent)
+		? await createReadOnlyGuard(cwd, readOnlyGuardOptions(options.verifiedWorkspace, options.explicitWorkspace))
+		: undefined;
 	try {
 		const done = await runLaunchTrace({ id, agent: agent.name }, runSubagent);
 		monitor.finish();
