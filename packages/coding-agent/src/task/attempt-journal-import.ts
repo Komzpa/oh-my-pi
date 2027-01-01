@@ -105,7 +105,6 @@ function savedYield(
 	entries: readonly unknown[],
 ): { data: JsonValue; status: "success" | "aborted" | "invalid" } | undefined {
 	let schema: unknown;
-	let lastText: string | undefined;
 	const calls = new Set<string>();
 	const items: YieldItem[] = [];
 	let terminal = false;
@@ -119,7 +118,6 @@ function savedYield(
 			terminal = false;
 			for (const part of Array.isArray(message.content) ? message.content : []) {
 				const value = record(part);
-				if (value.type === "text" && typeof value.text === "string") lastText = value.text;
 				if (value.type === "toolCall" && value.name === "yield" && text(value.id)) calls.add(value.id as string);
 			}
 		} else if (
@@ -141,7 +139,7 @@ function savedYield(
 	const last = items.at(-1);
 	if (last?.status === "aborted")
 		return { data: json({ aborted: true, error: last.error ?? null }), status: "aborted" };
-	const assembled = assembleYieldResult(items, lastText, yieldSectionShapes(schema));
+	const assembled = assembleYieldResult(items, yieldSectionShapes(schema));
 	if (!assembled || assembled.missingData) return undefined;
 	const data = json(assembled.data);
 	if (schema !== undefined && !savedSchemaAccepts(schema, assembled.data)) return { data, status: "invalid" };
