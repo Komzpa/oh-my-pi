@@ -93,6 +93,11 @@ function shellTokens(command: string): string[] {
 			i = nl - 1;
 			continue;
 		}
+		if (char === ")" || (char === "(" && !token.endsWith("$"))) {
+			flush();
+			tokens.push(char);
+			continue;
+		}
 		if ([";", "&", "|", "\n", ">", "<"].includes(char)) {
 			flush();
 			if (char === "<" && command[i + 1] === "<") {
@@ -127,7 +132,7 @@ function shellTokens(command: string): string[] {
 						j++;
 						continue;
 					}
-					if ([" ", "\t", ";", "&", "|", "\n", ">", "<"].includes(ch)) break;
+					if ([" ", "\t", ";", "&", "|", "\n", ">", "<", "(", ")"].includes(ch)) break;
 					delimValue += ch;
 					j++;
 				}
@@ -228,14 +233,14 @@ function shellActions(command: string, cwd: string, depth = 0): ShellAction[] {
 	const tokens = shellTokens(command);
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
-		if ([";", "&&", "||", "|", "&", "\n"].includes(token)) {
+		if ([";", "&&", "||", "|", "&", "\n", "(", ")"].includes(token)) {
 			flush();
 			continue;
 		}
 		if (token === ">" || token === ">>" || token === ">&") {
 			const target = decode(tokens[++i] ?? "");
 			if (token === ">&" && target && /^(?:\d+|-)$/.test(target)) continue;
-			if (target && target !== "&1" && target !== "&2") targets.push(target);
+			if (target && target !== "&1" && target !== "&2" && target !== "/dev/null") targets.push(target);
 			continue;
 		}
 		if (token === "<" || token === "<<" || token === "<<-" || token === "<<<") {
