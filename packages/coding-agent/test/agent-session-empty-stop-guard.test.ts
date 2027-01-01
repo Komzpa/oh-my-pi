@@ -417,6 +417,62 @@ describe("AgentSession empty stop guard", () => {
 		expect(session.agent.state.messages.at(-1)?.role).toBe("assistant");
 	});
 
+	it("shares the retry cap across alternating empty and signed thinking-only stops", async () => {
+		const { session, mock } = await createHarness([
+			emptyStop(),
+			emptyStop(),
+			signedThinkingOnlyStop(),
+			emptyStop(),
+			emptyStop(),
+			signedThinkingOnlyStop(),
+		]);
+		const failures: AgentSessionEvent[] = [];
+		session.subscribe(event => {
+			if (event.type === "auto_retry_end" && !event.success) failures.push(event);
+		});
+
+		await expectPromptCompletes(session.prompt("do not ping-pong empty and thinking-only stops"));
+		await session.waitForIdle();
+
+		expect(mock.calls).toHaveLength(4);
+		expect(failures).toHaveLength(1);
+		expect(failures[0]).toMatchObject({ type: "auto_retry_end", success: false, attempt: 3 });
+	});
+
+	it("caps alternating empty and signed thinking-only stops when ending on a thinking-only stop", async () => {
+		const { session, mock } = await createHarness([
+			emptyStop(),
+			signedThinkingOnlyStop(),
+			emptyStop(),
+			signedThinkingOnlyStop(),
+			emptyStop(),
+		]);
+
+		await expectPromptCompletes(session.prompt("cap on signed thinking-only stop"));
+		await session.waitForIdle();
+
+		expect(mock.calls).toHaveLength(4);
+	});
+
+	it("resets shared no-output retry counters after deliverable output", async () => {
+		const { session, mock } = await createHarness([
+			emptyStop(),
+			emptyStop(),
+			{ content: ["real answer"], stopReason: "stop" },
+			emptyStop(),
+			{ content: ["recovered"], stopReason: "stop" },
+		]);
+
+		await session.prompt("first prompt");
+		await session.waitForIdle();
+		await session.prompt("second prompt");
+		await session.waitForIdle();
+
+		expect(mock.calls).toHaveLength(5);
+		expect(assistantText(session.agent.state.messages)).toContain("real answer");
+		expect(assistantText(session.agent.state.messages)).toContain("recovered");
+	});
+
 	it("removes orphaned tool-use stops even when retry cap is hit", async () => {
 		const { session, mock } = await createHarness([
 			recordCall("gamma", "call-record-gamma"),

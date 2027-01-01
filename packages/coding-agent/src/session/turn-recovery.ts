@@ -66,6 +66,7 @@ import type {
 } from "./agent-session-types";
 import {
 	assistantTurnProducedOutput,
+	isDeliverableContent,
 	isEmptyAssistantStop,
 	isEmptyErrorTurn,
 	isUserAuthoredMessage,
@@ -172,6 +173,10 @@ const GENERIC_ABORT_MESSAGES: Record<string, true> = {
 
 function hasNonWhitespace(value: string): boolean {
 	return NON_WHITESPACE_RE.test(value);
+}
+
+function hasDeliverableAssistantOutput(message: Pick<AssistantMessage, "content">): boolean {
+	return message.content.some(block => isDeliverableContent(block) || block?.type === "anthropicServerTool");
 }
 
 /**
@@ -1494,7 +1499,9 @@ export class TurnRecovery {
 	async #handleEmptyAssistantStop(assistantMessage: AssistantMessage): Promise<"continue" | "terminal" | undefined> {
 		const providerEmptyOutput = this.#isRecoverableProviderEmptyOutput(assistantMessage);
 		if (!isEmptyAssistantStop(assistantMessage) && !providerEmptyOutput) {
-			this.#emptyStopRetryCount = 0;
+			if (hasDeliverableAssistantOutput(assistantMessage)) {
+				this.#emptyStopRetryCount = 0;
+			}
 			return undefined;
 		}
 
@@ -1502,13 +1509,16 @@ export class TurnRecovery {
 			this.#acceptTerminalEmptyStopForPrompt = false;
 			this.#discardAcceptedTerminalEmptyStop(assistantMessage);
 			this.#emptyStopRetryCount = 0;
+			this.#unexpectedStopRetryCount = 0;
 			return undefined;
 		}
 
 		this.#emptyStopRetryCount++;
-		if (this.#emptyStopRetryCount > EMPTY_STOP_MAX_RETRIES) {
-			const attempts = this.#emptyStopRetryCount - 1;
+		const totalNoOutputRetries = this.#emptyStopRetryCount + this.#unexpectedStopRetryCount;
+		if (totalNoOutputRetries > EMPTY_STOP_MAX_RETRIES) {
+			const attempts = totalNoOutputRetries - 1;
 			this.#emptyStopRetryCount = 0;
+			this.#unexpectedStopRetryCount = 0;
 			const outputTokens = assistantMessage.usage.output;
 			const outputTokensExcludingKnownReasoning = Math.max(
 				0,
@@ -1565,7 +1575,7 @@ export class TurnRecovery {
 			timestamp: Date.now(),
 		});
 		logger.info("Empty-stop retry scheduled", {
-			attempt: this.#emptyStopRetryCount,
+			attempt: totalNoOutputRetries,
 			maxAttempts: EMPTY_STOP_MAX_RETRIES,
 			model: assistantMessage.model,
 			provider: assistantMessage.provider,
@@ -1585,7 +1595,7 @@ export class TurnRecovery {
 
 	#emptyStopRetryReminder(): string {
 		return prompt.render(emptyStopRetryTemplate, {
-			retryCount: this.#emptyStopRetryCount,
+			retryCount: this.#emptyStopRetryCount + this.#unexpectedStopRetryCount,
 			maxRetries: EMPTY_STOP_MAX_RETRIES,
 		});
 	}
@@ -1656,13 +1666,15 @@ export class TurnRecovery {
 		}
 
 		this.#unexpectedStopRetryCount++;
-		if (this.#unexpectedStopRetryCount > UNEXPECTED_STOP_MAX_RETRIES) {
+		const totalRetries = this.#unexpectedStopRetryCount + this.#emptyStopRetryCount;
+		if (totalRetries > UNEXPECTED_STOP_MAX_RETRIES) {
 			logger.warn("Assistant returned unexpected stop after retry cap", {
-				attempts: this.#unexpectedStopRetryCount - 1,
+				attempts: totalRetries - 1,
 				model: assistantMessage.model,
 				provider: assistantMessage.provider,
 			});
 			this.#unexpectedStopRetryCount = 0;
+			this.#emptyStopRetryCount = 0;
 			return false;
 		}
 
@@ -1691,7 +1703,7 @@ export class TurnRecovery {
 
 	#unexpectedStopRetryReminder(): string {
 		return prompt.render(unexpectedStopRetryTemplate, {
-			retryCount: this.#unexpectedStopRetryCount,
+			retryCount: this.#unexpectedStopRetryCount + this.#emptyStopRetryCount,
 			maxRetries: UNEXPECTED_STOP_MAX_RETRIES,
 		});
 	}
