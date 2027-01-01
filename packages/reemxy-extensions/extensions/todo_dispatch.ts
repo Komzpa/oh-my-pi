@@ -6832,7 +6832,7 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
     const semanticKey = JSON.stringify({
       notice: notice && !notice.shown ? notice.text : null,
       chief,
-      facts: facts.replace(/\b\d+ min\b/g, "<minutes>"),
+      facts: facts.replace(/\b\d+ min\b/g, "<minutes>").replace(/^running git job\(s\):.*$/gm, "running git job(s): <active>"),
       refused: chief && lastTaskDispatchRefused,
       activeDemand: chief ? activeDemand : null,
       rowInstructions,

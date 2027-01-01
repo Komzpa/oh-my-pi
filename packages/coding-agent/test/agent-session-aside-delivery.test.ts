@@ -943,6 +943,198 @@ describe("AgentSession aside delivery", () => {
 		expect(contexts).toHaveLength(0);
 	});
 
+	it("passive triggerTurn:false aside queued in turn_end does not wake an extra turn on stop, while waking aside does", async () => {
+		const runCase = async (options: { triggerTurn?: false; interruptWait?: false }) => {
+			const model = createMockModel({ provider: "openai", id: "gpt-test" }).model;
+			const modelRegistry = new ModelRegistry(authStorage);
+			const sessionManager = SessionManager.inMemory(tempDir.path());
+			const contexts: Context[] = [];
+			let sent = false;
+			const sessionRef: { current?: AgentSession } = {};
+			const runtime = new ExtensionRuntime();
+			const extension = await loadExtensionFromFactory(
+				pi => {
+					pi.on("turn_end", async () => {
+						if (sent) return;
+						sent = true;
+						await sessionRef.current!.sendCustomMessage(
+							{
+								customType: "ext-passive",
+								content: "PASSIVE_TURN_END",
+								display: false,
+								attribution: "agent",
+							},
+							{ deliverAs: "aside", ...options },
+						);
+					});
+				},
+				tempDir.path(),
+				new EventBus(),
+				runtime,
+				`passive-turn-end-${options.triggerTurn === false ? "passive" : "wake"}`,
+			);
+			const extensionRunner = new ExtensionRunner(
+				[extension],
+				runtime,
+				tempDir.path(),
+				sessionManager,
+				modelRegistry,
+			);
+			const agent = new Agent({
+				getApiKey: () => "test-key",
+				initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] },
+				convertToLlm,
+				streamFn: (_model, context) => {
+					contexts.push(context);
+					const message: AssistantMessage = {
+						role: "assistant",
+						content: [{ type: "text", text: `Reply ${contexts.length}` }],
+						api: model.api,
+						provider: model.provider,
+						model: model.id,
+						usage: zeroUsage,
+						stopReason: "stop",
+						timestamp: Date.now(),
+					};
+					const stream = new AssistantMessageEventStream();
+					queueMicrotask(() => {
+						stream.push({ type: "start", partial: message });
+						stream.push({ type: "done", reason: "stop", message });
+					});
+					return stream;
+				},
+			});
+			const settings = Settings.isolated({ "compaction.enabled": false, "todo.enabled": false });
+			settings.setModelRole("default", `${model.provider}/${model.id}`);
+			const localSession = new AgentSession({
+				agent,
+				sessionManager,
+				settings,
+				modelRegistry,
+				toolRegistry: new Map(),
+				extensionRunner,
+			});
+			sessionRef.current = localSession;
+			try {
+				await localSession.prompt("go");
+				await localSession.waitForIdle();
+				const recordedInState = localSession.agent.state.messages.some(
+					message => message.role === "custom" && message.customType === "ext-passive",
+				);
+				const recordedInJournal = sessionManager
+					.getEntries()
+					.some(entry => entry.type === "custom_message" && entry.customType === "ext-passive");
+				return { calls: contexts.length, recordedInState, recordedInJournal };
+			} finally {
+				await localSession.dispose();
+			}
+		};
+
+		const passive = await runCase({ triggerTurn: false, interruptWait: false });
+		expect(passive).toEqual({ calls: 1, recordedInState: true, recordedInJournal: true });
+
+		// Negative control: an aside without triggerTurn:false still triggers a continuation turn.
+		const waking = await runCase({});
+		expect(waking.calls).toBe(2);
+	});
+
+	it("passive triggerTurn:false aside queued in turn_end injects at work boundary without extra turn after stop", async () => {
+		const model = createMockModel({ provider: "openai", id: "gpt-test" }).model;
+		const modelRegistry = new ModelRegistry(authStorage);
+		const sessionManager = SessionManager.inMemory(tempDir.path());
+		const contexts: Context[] = [];
+		let sentCount = 0;
+		const sessionRef: { current?: AgentSession } = {};
+		const noopTool: AgentTool = {
+			name: "noop",
+			label: "Noop",
+			description: "Does nothing",
+			parameters: type({}),
+			execute: async () => ({ content: [{ type: "text", text: "OK" }] }),
+		};
+		const runtime = new ExtensionRuntime();
+		const extension = await loadExtensionFromFactory(
+			pi => {
+				pi.on("turn_end", async () => {
+					sentCount++;
+					await sessionRef.current!.sendCustomMessage(
+						{
+							customType: "ext-passive-work",
+							content: `PASSIVE_STEP_${sentCount}`,
+							display: false,
+							attribution: "agent",
+						},
+						{ deliverAs: "aside", triggerTurn: false, interruptWait: false },
+					);
+				});
+			},
+			tempDir.path(),
+			new EventBus(),
+			runtime,
+			"passive-work-boundary",
+		);
+		const extensionRunner = new ExtensionRunner([extension], runtime, tempDir.path(), sessionManager, modelRegistry);
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model, systemPrompt: ["Test"], tools: [noopTool], messages: [] },
+			convertToLlm,
+			streamFn: (_model, context) => {
+				contexts.push(context);
+				const first = contexts.length === 1;
+				const message: AssistantMessage = first
+					? {
+							role: "assistant",
+							content: [{ type: "toolCall", id: "tc-noop", name: "noop", arguments: {} }],
+							api: model.api,
+							provider: model.provider,
+							model: model.id,
+							usage: zeroUsage,
+							stopReason: "toolUse",
+							timestamp: Date.now(),
+						}
+					: {
+							role: "assistant",
+							content: [{ type: "text", text: "Done." }],
+							api: model.api,
+							provider: model.provider,
+							model: model.id,
+							usage: zeroUsage,
+							stopReason: "stop",
+							timestamp: Date.now(),
+						};
+				const stream = new AssistantMessageEventStream();
+				queueMicrotask(() => {
+					stream.push({ type: "start", partial: message });
+					stream.push({ type: "done", reason: first ? "toolUse" : "stop", message });
+				});
+				return stream;
+			},
+		});
+		const settings = Settings.isolated({ "compaction.enabled": false, "todo.enabled": false });
+		settings.setModelRole("default", `${model.provider}/${model.id}`);
+		session = new AgentSession({
+			agent,
+			sessionManager,
+			settings,
+			modelRegistry,
+			toolRegistry: new Map([["noop", noopTool]]),
+			extensionRunner,
+		});
+		sessionRef.current = session;
+		await session.prompt("go");
+		await session.waitForIdle();
+		expect(contexts).toHaveLength(2);
+		expect(JSON.stringify(contexts[1]!.messages)).toContain("PASSIVE_STEP_1");
+		expect(
+			session.agent.state.messages.some(
+				message =>
+					message.role === "custom" &&
+					message.customType === "ext-passive-work" &&
+					message.content === "PASSIVE_STEP_2",
+			),
+		).toBe(true);
+	});
+
 	it("marks parent IRC but not peer IRC across idle wake and plan-mode persistence", async () => {
 		const manager = SessionManager.inMemory();
 		const wakeRecords: AgentMessage[] = [];

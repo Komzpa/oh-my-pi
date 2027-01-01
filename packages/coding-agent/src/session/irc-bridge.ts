@@ -27,6 +27,7 @@ export class IrcBridge {
 	/** Tracks parent IRC steers by object identity without trusting prompt text or publication on receipt. */
 	readonly #parentSteers = new WeakSet<AgentMessage>();
 	readonly #nonInterruptingAsides = new WeakSet<AgentMessage>();
+	readonly #nonWakingAsides = new WeakSet<AgentMessage>();
 	/** A subagent's records from anyone but its parent: answered in their own turn, never by
 	 *  extending a finished one (whose text is the subagent's result). */
 	readonly #peerMessages = new WeakSet<AgentMessage>();
@@ -71,13 +72,23 @@ export class IrcBridge {
 		return this.#asides.some(record => !this.#nonInterruptingAsides.has(record));
 	}
 
+	/** Whether `record` was queued with `interruptWait: false`. */
+	isNonInterruptingAside(record: AgentMessage): boolean {
+		return this.#nonInterruptingAsides.has(record);
+	}
+
+	/** Whether `record` was queued as a passive aside (`triggerTurn: false`). */
+	isNonWakingAside(record: AgentMessage): boolean {
+		return this.#nonWakingAsides.has(record);
+	}
+
 	/**
 	 * Whether a queued record wakes a turn once the session idles. Parked deferred wakes do
 	 * not: they wait for a turn of their own after the driven run or pooled contract that
-	 * parked them.
+	 * parked them. Passive `triggerTurn: false` asides also never wake a turn.
 	 */
 	hasWakeable(): boolean {
-		return this.#interrupts.length > 0 || this.#asides.length > 0;
+		return this.#interrupts.length > 0 || this.#asides.some(record => !this.#nonWakingAsides.has(record));
 	}
 
 	/** Whether any undelivered IRC record remains queued. */
@@ -86,9 +97,10 @@ export class IrcBridge {
 			this.#interrupts.length > 0 ||
 			this.#asides.length > 0 ||
 			this.#deferredWakes.length > 0 ||
-			this.#host.agent
-				.peekFollowUpQueue()
-				.some(record => record.role === "custom" && record.customType === "irc:incoming")
+			(this.#host.agent
+				.peekFollowUpQueue?.()
+				.some(record => record.role === "custom" && record.customType === "irc:incoming") ??
+				false)
 		);
 	}
 
@@ -177,12 +189,22 @@ export class IrcBridge {
 		this.#deferredWakes = [...snapshot.deferredWakes, ...this.#deferredWakes];
 	}
 
+	/** Removes and returns queued passive non-waking asides without touching waking records. */
+	drainNonWaking(): AgentMessage[] {
+		const passive = this.#asides.filter(record => this.#nonWakingAsides.has(record));
+		if (passive.length === 0) return [];
+		this.#asides = this.#asides.filter(record => !this.#nonWakingAsides.has(record));
+		return withoutSupersededSnapshots(passive);
+	}
+
 	/** Queues records for the next step-boundary aside injection: IRC wakes deferred by a
 	 *  session transition, and extension `deliverAs: "aside"` sends. */
-	queueAside(records: AgentMessage[], options?: { interruptWait?: boolean }): void {
+	queueAside(records: AgentMessage[], options?: { interruptWait?: boolean; nonWaking?: boolean }): void {
 		for (const record of records) {
 			if (options?.interruptWait === false) this.#nonInterruptingAsides.add(record);
 			else this.#nonInterruptingAsides.delete(record);
+			if (options?.nonWaking === true) this.#nonWakingAsides.add(record);
+			else this.#nonWakingAsides.delete(record);
 		}
 		this.#asides.push(...records);
 	}

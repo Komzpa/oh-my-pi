@@ -2255,4 +2255,64 @@ describe("AgentSession restart queue round trip", () => {
 			lease.release();
 		}
 	});
+
+	it("does not re-append a restart-root-continuation after a compaction entry", () => {
+		const manager = currentManager();
+		appendPriorAssistant(manager);
+		const requestId = "compacted-root-restart";
+		const content = `Restart ${requestId} completed at 23:14; nothing pending — resume your plan.`;
+		manager.appendCustomEntry("restart_request_transition", {
+			record: { requestId, state: "completed" },
+		});
+		manager.appendCustomMessageEntry("restart-root-continuation", content, true, {
+			requestId,
+			state: "completed",
+		});
+		session = createSession(manager);
+
+		// Negative control: before compaction, a missing live terminal notice is still injected.
+		const before = session.filterRestartNotices([{ role: "user", content: "continue", timestamp: Date.now() }]);
+		expect(
+			before.some(message => message.role === "custom" && message.customType === "restart-root-continuation"),
+		).toBe(true);
+
+		const keptId = manager.appendMessage({
+			role: "user",
+			content: "post-compaction turn",
+			timestamp: Date.now() + 10,
+		});
+		manager.appendCompaction("summary", "short", keptId, 1000);
+		const after = session.filterRestartNotices([{ role: "user", content: "continue", timestamp: Date.now() + 20 }]);
+		expect(
+			after.some(message => message.role === "custom" && message.customType === "restart-root-continuation"),
+		).toBe(false);
+	});
+
+	it("does not re-append a restart-root-continuation when retained messages carry a newer compactionSummary", () => {
+		const manager = currentManager();
+		appendPriorAssistant(manager);
+		const requestId = "summary-compacted-root-restart";
+		const content = `Restart ${requestId} completed at 23:14; nothing pending — resume your plan.`;
+		manager.appendCustomEntry("restart_request_transition", {
+			record: { requestId, state: "completed" },
+		});
+		manager.appendCustomMessageEntry("restart-root-continuation", content, true, {
+			requestId,
+			state: "completed",
+		});
+		session = createSession(manager);
+
+		const after = session.filterRestartNotices([
+			{
+				role: "compactionSummary",
+				summary: "rolled over",
+				tokensBefore: 1000,
+				timestamp: Date.now() + 60_000,
+			},
+			{ role: "user", content: "continue", timestamp: Date.now() + 61_000 },
+		]);
+		expect(
+			after.some(message => message.role === "custom" && message.customType === "restart-root-continuation"),
+		).toBe(false);
+	});
 });

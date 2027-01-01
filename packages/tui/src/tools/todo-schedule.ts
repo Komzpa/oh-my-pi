@@ -2479,7 +2479,19 @@ export function todoRowDeliveryKey(schedule: TodoSchedule | undefined): string {
 
 // A commit id: 7-40 hex characters with at least one digit and one letter, so plain numbers and
 // hex-looking words are not commits.
-const COMMIT_ID = /(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9A-Za-z])/;
+const COMMIT_ID_GLOBAL = /(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9A-Za-z])/g;
+const NON_COMMIT_ID_LABEL =
+	/(?:^|[^A-Za-z0-9_])(?:scene|run|canary|job|session|image|container|upload|group|flight|frame|user|task|pid|id|uuid|request|instance|token|worker|agent|pod|build|artifact|layer|tile|photo)\s*[:=#-]?\s*$/i;
+
+function evidenceHasCommitId(evidence: string): boolean {
+	for (const match of evidence.matchAll(COMMIT_ID_GLOBAL)) {
+		const token = match[0];
+		if (token.length === 40) return true;
+		const prefix = evidence.slice(0, match.index ?? 0);
+		if (!NON_COMMIT_ID_LABEL.test(prefix)) return true;
+	}
+	return false;
+}
 
 /** Return a unique exact git binding, if the row declares one. */
 export function todoArtifactGitBinding(task: {
@@ -2551,7 +2563,7 @@ export function todoRowHasDeliverable(task: { schedule?: TodoSchedule }): boolea
 	if (last?.terminalStatus === "completed" && last.gitCommits?.length) return true;
 	if (schedule.resources?.some(resource => /^git:.+@[0-9a-f]{40}$/.test(resource))) return true;
 	if (schedule.reviewPage) return true;
-	return COMMIT_ID.test(schedule.progress?.evidence ?? "");
+	return evidenceHasCommitId(schedule.progress?.evidence ?? "");
 }
 
 /** What a row needs after its last worker settled, decided from row state only. */
