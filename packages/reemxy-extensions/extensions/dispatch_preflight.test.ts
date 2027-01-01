@@ -411,3 +411,16 @@ test("heredoc bodies and comments are not tokenized as redirects, while real out
 		),
 	).toMatchObject({ block: true });
 });
+test("subshell closing parens and /dev/null discards do not trigger false worktree blocks", async () => {
+	const allowedCtx = { cwd: "/allowed", agent: { kind: "sub" } } as ExtensionContext;
+	expect(
+		await call("bash", { command: 'pid=$(cat /allowed/watch.pid 2>&1) || pid=""' }, allowedCtx),
+	).toBeUndefined();
+	expect(
+		await call("bash", { command: "ls /allowed 2>/dev/null; echo ok >/dev/null 2>&1" }, allowedCtx),
+	).toBeUndefined();
+	expect(await call("bash", { command: "cat /allowed/a >/dev/nullx" }, allowedCtx)).toMatchObject({ block: true });
+	expect(await call("bash", { command: "(touch /outside/in-subshell 2>&1)" }, allowedCtx)).toMatchObject({
+		block: true,
+	});
+});
