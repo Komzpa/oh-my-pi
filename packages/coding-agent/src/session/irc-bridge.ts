@@ -197,6 +197,15 @@ export class IrcBridge {
 		return withoutSupersededSnapshots(passive);
 	}
 
+	/** Drops queued asides rejected by `keep`, used when a newer custom message supersedes older queued copies. */
+	supersedeAsides(keep: (message: AgentMessage) => boolean): void {
+		if (this.#asides.length === 0) return;
+		const retained = this.#asides.filter(keep);
+		if (retained.length !== this.#asides.length) {
+			this.#asides = retained;
+		}
+	}
+
 	/** Queues records for the next step-boundary aside injection: IRC wakes deferred by a
 	 *  session transition, and extension `deliverAs: "aside"` sends. */
 	queueAside(records: AgentMessage[], options?: { interruptWait?: boolean; nonWaking?: boolean }): void {

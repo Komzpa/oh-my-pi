@@ -13112,6 +13112,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			isUserAuthoredMessage(message) ||
 			(customMessageSupersedes(message) ?? message.customType) !== key;
 		this.#pendingNextTurnMessages = this.#pendingNextTurnMessages.filter(keep);
+		this.#irc.supersedeAsides(keep);
 		for (const queue of ["steering", "followUp"] as const) {
 			const pending = queue === "steering" ? this.agent.peekSteeringQueue() : this.agent.peekFollowUpQueue();
 			const retained = pending.filter(keep);
