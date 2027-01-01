@@ -1148,6 +1148,74 @@ describe("AgentSession restart queue round trip", () => {
 		}
 	});
 
+	it("delivers only the newest superseded aside note at the next tool boundary without dropping other kinds", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const inputs: string[] = [];
+		const tool: AgentTool = {
+			name: "work",
+			label: "Work",
+			description: "Work until released",
+			parameters: type({}),
+			execute: async () => {
+				entered.resolve();
+				await release.promise;
+				return { content: [{ type: "text", text: "work finished" }], details: {} };
+			},
+		};
+		session = createSession(
+			currentManager(),
+			[
+				{ content: [{ type: "toolCall", id: "work-aside-1", name: "work", arguments: {} }] },
+				{ content: ["continued with latest aside"], stopReason: "stop" },
+			],
+			inputs,
+			[tool],
+		);
+		const running = session.prompt("keep working with asides");
+		await entered.promise;
+		try {
+			for (let index = 0; index < 10; index++) {
+				await session.sendCustomMessage(
+					{ customType: "todo-dispatch-time-note", content: `time-aside-${index}`, display: false },
+					{
+						deliverAs: "aside",
+						triggerTurn: false,
+						interruptWait: false,
+						supersedes: "todo-dispatch-time-note",
+					},
+				);
+			}
+			await session.sendCustomMessage(
+				{ customType: "goal-deadline-time-note", content: "deadline-aside", display: false },
+				{
+					deliverAs: "aside",
+					triggerTurn: false,
+					interruptWait: false,
+					supersedes: "goal-deadline-time-note",
+				},
+			);
+			release.resolve();
+			await running;
+			const delivered = inputs.slice(1).join("\n");
+			expect(delivered).toContain("time-aside-9");
+			for (let index = 0; index < 9; index++) {
+				expect(delivered).not.toContain(`time-aside-${index}`);
+			}
+			expect(delivered).toContain("deadline-aside");
+			const persisted = currentManager()
+				.getBranch()
+				.filter(entry => entry.type === "custom_message");
+			const timeNotes = persisted.filter(entry => entry.customType === "todo-dispatch-time-note");
+			const deadlineNotes = persisted.filter(entry => entry.customType === "goal-deadline-time-note");
+			expect(timeNotes).toHaveLength(1);
+			expect(deadlineNotes).toHaveLength(1);
+			expect(String(timeNotes[0]?.content)).toContain("time-aside-9");
+		} finally {
+			release.resolve();
+		}
+	});
+
 	it("collapses 95 legacy time notes without replacing other kinds or user steering, and replays the latest key", async () => {
 		appendPriorAssistant(currentManager());
 		session = createSession(currentManager());
