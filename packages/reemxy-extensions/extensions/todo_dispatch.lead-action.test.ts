@@ -3,6 +3,7 @@ import { expect, test, vi } from "bun:test";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { isPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { convertToLlm } from "../../coding-agent/src/session/messages";
 import * as schedule from "@oh-my-pi/pi-tui/tools/todo-schedule";
 import { getLatestTodoPhasesFromEntries } from "@oh-my-pi/pi-coding-agent/tools/todo";
@@ -210,6 +211,33 @@ test("context keeps replies separated by real input, peer notices, visible notic
 		const shaped = await h.hooks.get("context")({ messages: [wake(), earlier, boundary, latest, later] }, h.ctx);
 		expect(shaped.messages).toEqual([earlier, boundary, later]);
 	}
+});
+
+test("context strips consumed action wakes unconditionally and marks unconsumed tail wakes as per-call", async () => {
+	const h = await harness([]);
+	const wake = (text, timestamp) => ({ role: "custom", customType: "todo-dispatch-action-required", content: text, display: false, attribution: "agent", timestamp });
+	const human = { role: "user", content: "Real request", timestamp: 0 };
+	const consumed = wake("Old consumed wake", 1);
+	const assistant = { role: "assistant", content: [{ type: "text", text: "Handled" }], stopReason: "stop", timestamp: 2 };
+	const tailWake = wake("Unconsumed tail wake", 3);
+
+	// No demand: consumed wake stripped, unconsumed tail wake stripped.
+	const noDemand = await h.hooks.get("context")({ messages: [human, consumed, assistant, tailWake] }, h.ctx);
+	expect(noDemand.messages).toEqual([human, assistant]);
+
+	// Demand present: consumed wake stays stripped (never re-inserted or rewritten in prefix).
+	h.phases[0].tasks.push({ content: "Repair route geometry", status: "pending", schedule: { dependencies: [] } });
+	const consumedOnly = await h.hooks.get("context")({ messages: [human, consumed, assistant] }, h.ctx);
+	expect(consumedOnly.messages).toEqual([human, assistant]);
+	expect(consumedOnly.messages[0]).toBe(human);
+	expect(consumedOnly.messages[1]).toBe(assistant);
+
+	// Demand present with unconsumed tail wake: kept with fresh content and marked per-call.
+	const withTail = await h.hooks.get("context")({ messages: [human, consumed, assistant, tailWake] }, h.ctx);
+	expect(withTail.messages.slice(0, 2)).toEqual([human, assistant]);
+	expect(withTail.messages).toHaveLength(3);
+	expect(withTail.messages[2].content).toContain("Repair route geometry");
+	expect(isPerCallContextMessage(withTail.messages[2])).toBe(true);
 });
 
 test("retired approach loses its stale demand while full worker feedback reaches the next model request", async () => {
