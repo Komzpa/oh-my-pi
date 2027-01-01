@@ -3131,13 +3131,26 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const keepPeerMessages =
 				boundary === "stop" && (this.#ircWakeHolds > 0 || this.#ircWakeTurnObserver !== undefined);
 			let hasDelivery = false;
-			const queued: AsideMessage[] = this.#irc.drainPending({ keepPeerMessages }).map(record => () => record);
+			const pending = this.#irc.drainPending({ keepPeerMessages });
+			const waking = boundary === "stop" ? pending.filter(record => !this.#irc.isNonWakingAside(record)) : pending;
+			const passive = boundary === "stop" ? pending.filter(record => this.#irc.isNonWakingAside(record)) : [];
+			const queued: AsideMessage[] = waking.map(record => () => record);
 			queued.push(...this.yieldQueue.drainLazy());
 			const thunks: AsideMessage[] = queued.map(entry => () => {
 				const message = typeof entry === "function" ? entry() : entry;
 				if (message) hasDelivery = true;
 				return message;
 			});
+			for (const record of passive) {
+				thunks.push(() => {
+					if (hasDelivery) return record;
+					this.#irc.queueAside([record], {
+						interruptWait: !this.#irc.isNonInterruptingAside(record),
+						nonWaking: true,
+					});
+					return null;
+				});
+			}
 			// A guide follows work, or rides an actual delivery; a stale queued entry cannot extend the turn.
 			thunks.push(() => (boundary === "work" || hasDelivery ? (this.#tools.takeEvalPreludeGuide() ?? null) : null));
 			// Mid-run todo reconciliation — evaluated at injection time so a turn
@@ -7294,6 +7307,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return;
 		}
 		if (this.#wakeSources()) {
+			if (!this.isStreaming && !this.agent.state.isStreaming) {
+				const passive = this.#irc.drainNonWaking();
+				if (passive.length > 0) this.#recordWithoutTurn(passive);
+			}
 			this.#pauseLoop(this.#loopEnd, true);
 			return;
 		}
@@ -9300,6 +9317,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const entries = selectRestartBranchEntries(
 			this.sessionManager,
 			entry =>
+				entry.type === "compaction" ||
 				(entry.type === "custom" && entry.customType === "restart_request_transition") ||
 				(entry.type === "custom_message" &&
 					(entry.customType === "restart-root-continuation" || entry.customType === "restart-queued")),
@@ -9308,7 +9326,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const retained = messages.filter(message => message.role !== "custom" || keep(message));
 		const latest = entries.findLast(entry => entry.type === "custom");
 		const latestRecord = latest?.type === "custom" && isRecord(latest.data) ? latest.data.record : undefined;
-		const terminal = entries.findLast(
+		const terminalIndex = entries.findLastIndex(
 			entry =>
 				entry.type === "custom_message" &&
 				(entry.customType === "restart-root-continuation" ||
@@ -9316,8 +9334,22 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						isRecord(entry.details) &&
 						["completed", "cancelled", "failed"].includes(String(entry.details.state)))),
 		);
+		const terminal = terminalIndex >= 0 ? entries[terminalIndex] : undefined;
+		const latestCompactionIndex = entries.findLastIndex(entry => entry.type === "compaction");
+		const terminalTimestamp = terminal ? Date.parse(terminal.timestamp) : NaN;
+		const compactedPastTerminal =
+			terminalIndex >= 0 &&
+			(latestCompactionIndex > terminalIndex ||
+				retained.some(
+					message =>
+						message.role === "compactionSummary" &&
+						typeof message.timestamp === "number" &&
+						Number.isFinite(terminalTimestamp) &&
+						message.timestamp >= terminalTimestamp,
+				));
 		if (
 			terminal?.type === "custom_message" &&
+			!compactedPastTerminal &&
 			(!isRecord(latestRecord) ||
 				(isRecord(terminal.details) && terminal.details.requestId === latestRecord.requestId)) &&
 			keep(terminal) &&
@@ -13553,7 +13585,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				// Inject at the next step boundary. interruptWait:false also leaves interruptible
 				// waits alone; ordinary asides can end them early. This queue needs neither the
 				// steering drain-retry latch nor idle-queue drain scheduling.
-				this.#irc.queueAside([normalizedAppMessage], { interruptWait: options?.interruptWait });
+				this.#irc.queueAside([normalizedAppMessage], {
+					interruptWait: options?.interruptWait,
+					nonWaking: options?.triggerTurn === false,
+				});
 				return false;
 			}
 			this.#allowQueuedMessageDrainRetry();
@@ -13623,7 +13658,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// AgentBusyError; no await sits between this check and #beginInFlight below.
 			if (this.isStreaming) {
 				outcome.sessionClaimed = this.agent.state.isStreaming;
-				this.#irc.queueAside([normalizedAppMessage], { interruptWait: options?.interruptWait });
+				this.#irc.queueAside([normalizedAppMessage], {
+					interruptWait: options?.interruptWait,
+					nonWaking: options?.triggerTurn === false,
+				});
 				return false;
 			}
 			outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage, {

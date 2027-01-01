@@ -3,6 +3,7 @@ import {
 	classifyTodoDisplayRow,
 	todoRowAfterWorker,
 	todoRowDeliveryKey,
+	todoRowHasDeliverable,
 	renderTodoPlanDisplay,
 	forecastTodoPlan,
 	formatTaskForecast,
@@ -961,4 +962,57 @@ it("collateral ownership error supplies a schedule update that the validator acc
 		),
 	).toEqual([]);
 	expect(second.schedule!.dependencies).toEqual([first.content]);
+});
+
+describe("todoRowHasDeliverable", () => {
+	it("ignores non-commit hex entity ids in progress evidence", () => {
+		for (const evidence of [
+			"donor PG dir lacked scene 194c2a73",
+			"canary e2bd2ef8 failed 18->16",
+			"image 0f495f58 running idle",
+			"container deadbeef12 exited",
+		]) {
+			const row: TodoScheduleInputTask = {
+				content: "Keep placed frames on rerun",
+				status: "in_progress",
+				schedule: {
+					executor: {
+						workerId: "W-1",
+						startedAt: 10,
+						finishedAt: 20,
+						outcome: "completed",
+						agentProfile: "coder",
+					},
+					progress: { at: 20, evidence },
+				},
+			};
+			expect(todoRowHasDeliverable(row)).toBe(false);
+			expect(todoRowAfterWorker(row)).toMatchObject({ kind: "needs-worker", reason: "findings" });
+		}
+	});
+
+	it("still treats current commit-like evidence as a deliverable", () => {
+		for (const evidence of [
+			"landed in 54b0302ad",
+			"f1ee6e909: run bunx playwright test e2e/power-rows.spec.ts",
+			"New executable receipt at abc1234: bun test, exit 0",
+			"cb4b8269 tsc 0 lint 0",
+		]) {
+			const row: TodoScheduleInputTask = {
+				content: "Fix bug",
+				status: "in_progress",
+				schedule: {
+					executor: {
+						workerId: "W-1",
+						startedAt: 10,
+						finishedAt: 20,
+						outcome: "completed",
+						agentProfile: "coder",
+					},
+					progress: { at: 15, evidence },
+				},
+			};
+			expect(todoRowHasDeliverable(row)).toBe(true);
+		}
+	});
 });
