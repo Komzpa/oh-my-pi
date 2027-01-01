@@ -138,6 +138,8 @@ const SIBLING_UNBLOCK_BUFFER_MS = 1_000;
 const USAGE_LIMIT_BOOKKEEPING_TIMEOUT_MS = 3_000;
 const NON_WHITESPACE_RE = /\S/;
 const USAGE_PREFLIGHT_BLOCKED_PREFIX = "Usage preflight blocked:";
+const SOFT_TOOL_REQUIREMENT_ABORT_PATTERN =
+	/^Soft tool requirement '.+' was not satisfied after \d+ forced turns; aborting to avoid an unbounded force loop\.$/;
 const STREAM_STALL_ERROR_RE = /stream stall/i;
 const HTTP2_STREAM_RESET_ERROR_RE =
 	/stream closed with error code\s+nghttp2_(?:internal_error|refused_stream)|nghttp2_(?:internal_error|refused_stream)|HTTP2(?:StreamReset|RefusedStream)/i;
@@ -1235,6 +1237,7 @@ export class TurnRecovery {
 			if (message.stopReason !== "aborted") recordProviderSuccess(message.provider);
 			return;
 		}
+		if (this.#isLocalHarnessAbort(message)) return;
 		if (this.#availabilityOutcomes.has(message)) return;
 		if ((await this.#usageLimitOutcomes.get(message))?.switchedCredential) return;
 
@@ -1944,6 +1947,14 @@ export class TurnRecovery {
 	#isUsagePreflightBlocked(message: AssistantMessage): boolean {
 		return message.errorMessage?.startsWith(USAGE_PREFLIGHT_BLOCKED_PREFIX) === true;
 	}
+
+	#isSoftToolRequirementLoopAbort(message: AssistantMessage): boolean {
+		return SOFT_TOOL_REQUIREMENT_ABORT_PATTERN.test(message.errorMessage ?? "");
+	}
+
+	#isLocalHarnessAbort(message: AssistantMessage): boolean {
+		return this.#isUsagePreflightBlocked(message) || this.#isSoftToolRequirementLoopAbort(message);
+	}
 	/**
 	 * Retry an empty, reason-less provider abort: a turn with no content that
 	 * carries the generic sentinel (bare `abort()`), whether the provider
@@ -2032,7 +2043,7 @@ export class TurnRecovery {
 	 */
 	isRetryableError(message: AssistantMessage): boolean {
 		if (message.stopReason !== "error") return false;
-		if (this.#isUsagePreflightBlocked(message)) return false;
+		if (this.#isLocalHarnessAbort(message)) return false;
 		if (AIError.isResponsesRequestBodyReadTimeout(message)) return false;
 		const model = this.#host.model();
 		const immutableAnthropicThinkingError =
@@ -3085,7 +3096,7 @@ export class TurnRecovery {
 		const model = this.#activeFireworksFastModel();
 		if (!model) return false;
 		if (message.stopReason !== "error") return false;
-		if (this.#isUsagePreflightBlocked(message)) return false;
+		if (this.#isLocalHarnessAbort(message)) return false;
 		if (this.#hasReplayUnsafeOutput(message)) return false;
 		// A content refusal/sensitivity stop is the model's decision, not a route
 		// failure — switching to the base model would just re-trigger it.
@@ -3115,7 +3126,7 @@ export class TurnRecovery {
 	 */
 	isHardErrorFallbackEligible(message: AssistantMessage): boolean {
 		if (message.stopReason !== "error") return false;
-		if (this.#isUsagePreflightBlocked(message)) return false;
+		if (this.#isLocalHarnessAbort(message)) return false;
 		const model = this.#host.model();
 		if (!model) return false;
 		const immutableAnthropicThinkingError =
