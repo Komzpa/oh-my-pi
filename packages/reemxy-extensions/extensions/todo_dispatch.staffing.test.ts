@@ -186,6 +186,36 @@ test("context withdraws a startup staffing warning after its owners are restored
 	expect(result.messages.filter(message => message.runtimeSupervisor).map(message => message.content[0].text).join("\n")).not.toContain("Staff");
 });
 
+test("context leaves consumed staffing notices unchanged while withdrawing unconsumed ones", async () => {
+	const h = await harness([structuredClone(failed)]);
+	await h.hooks.get("turn_start")({}, h.ctx);
+	const stale = h.notices.find(notice => notice.customType === "todo-gate-staffing");
+	expect(stale).toBeDefined();
+	const user = { role: "user", content: "continue", timestamp: 1 };
+	const consumedStaffing = { ...stale, role: "custom", content: "Original consumed staffing notice" };
+	const assistant = { role: "assistant", content: [{ type: "text", text: "Acknowledged" }], stopReason: "stop", timestamp: 2 };
+	const unconsumedStaffing = { ...stale, role: "custom", content: "Queued startup staffing notice" };
+
+	// Owners restored (rows.length === 0): consumed notice preserved byte-for-byte, unconsumed withdrawn.
+	h.ctx.getAsyncJobSnapshot = () => ({
+		running: [],
+		recent: [],
+		nonJobAgents: [{ id: failed.schedule.owner, live: true }],
+	});
+	const restored = await h.hooks.get("context")({ messages: [user, consumedStaffing, assistant, unconsumedStaffing] }, h.ctx);
+	const restoredVisible = restored.messages.filter(message => !message.runtimeSupervisor);
+	expect(restoredVisible).toEqual([user, consumedStaffing, assistant]);
+	expect(restoredVisible[1]).toBe(consumedStaffing);
+
+	// New row added (staffing rows change): consumed notice still preserved byte-for-byte unchanged.
+	h.ctx.getAsyncJobSnapshot = () => ({ running: [], recent: [], nonJobAgents: [] });
+	h.phases[0].tasks.push(structuredClone(fresh));
+	const changed = await h.hooks.get("context")({ messages: [user, consumedStaffing, assistant] }, h.ctx);
+	const changedVisible = changed.messages.filter(message => !message.runtimeSupervisor);
+	expect(changedVisible).toEqual([user, consumedStaffing, assistant]);
+	expect(changedVisible[1]).toBe(consumedStaffing);
+});
+
 test("task also refuses a row owned by an ordinary running job", async () => {
 	const h = await harness([structuredClone(failed)]);
 	h.ctx.getAsyncJobSnapshot = () => ({
