@@ -64,6 +64,7 @@ export interface HostResourceProbes {
 /** Tokenize shell syntax outside quotes, then reuse the central quote decoder. */
 function shellTokens(command: string): string[] {
 	const tokens: string[] = [];
+	const pendingHeredocs: Array<{ delimiter: string; stripTabs: boolean }> = [];
 	let token = "";
 	let quote = "";
 	const flush = () => {
@@ -86,8 +87,73 @@ function shellTokens(command: string): string[] {
 			token += char;
 			continue;
 		}
+		if (char === "#" && !token) {
+			const nl = command.indexOf("\n", i);
+			if (nl === -1) break;
+			i = nl - 1;
+			continue;
+		}
 		if ([";", "&", "|", "\n", ">", "<"].includes(char)) {
 			flush();
+			if (char === "<" && command[i + 1] === "<") {
+				if (command[i + 2] === "<") {
+					tokens.push("<<<");
+					i += 2;
+					continue;
+				}
+				const stripTabs = command[i + 2] === "-";
+				tokens.push(stripTabs ? "<<-" : "<<");
+				i += stripTabs ? 2 : 1;
+				let j = i + 1;
+				while (j < command.length && (command[j] === " " || command[j] === "\t")) j++;
+				const start = j;
+				let delimQuote = "";
+				let delimValue = "";
+				while (j < command.length) {
+					const ch = command[j]!;
+					if (ch === "\\" && delimQuote !== "'" && j + 1 < command.length) {
+						delimValue += command[++j]!;
+						j++;
+						continue;
+					}
+					if (delimQuote) {
+						if (ch === delimQuote) delimQuote = "";
+						else delimValue += ch;
+						j++;
+						continue;
+					}
+					if (ch === "'" || ch === '\"') {
+						delimQuote = ch;
+						j++;
+						continue;
+					}
+					if ([" ", "\t", ";", "&", "|", "\n", ">", "<"].includes(ch)) break;
+					delimValue += ch;
+					j++;
+				}
+				const delimRaw = command.slice(start, j);
+				if (delimValue) {
+					tokens.push(delimRaw);
+					pendingHeredocs.push({ delimiter: delimValue, stripTabs });
+					i = j - 1;
+				}
+				continue;
+			}
+			if (char === "\n") {
+				tokens.push("\n");
+				while (pendingHeredocs.length > 0) {
+					const { delimiter, stripTabs } = pendingHeredocs.shift()!;
+					while (i + 1 < command.length) {
+						const nl = command.indexOf("\n", i + 1);
+						const lineEnd = nl === -1 ? command.length : nl;
+						const rawLine = command.slice(i + 1, lineEnd).replace(/\r$/, "");
+						const candidate = stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+						i = nl === -1 ? command.length - 1 : nl;
+						if (candidate === delimiter) break;
+					}
+				}
+				continue;
+			}
 			if (char === ">" && command[i + 1] === "&") {
 				tokens.push(">&");
 				i++;
@@ -170,6 +236,10 @@ function shellActions(command: string, cwd: string, depth = 0): ShellAction[] {
 			const target = decode(tokens[++i] ?? "");
 			if (token === ">&" && target && /^(?:\d+|-)$/.test(target)) continue;
 			if (target && target !== "&1" && target !== "&2") targets.push(target);
+			continue;
+		}
+		if (token === "<" || token === "<<" || token === "<<-" || token === "<<<") {
+			i++;
 			continue;
 		}
 		const value = decode(token);
