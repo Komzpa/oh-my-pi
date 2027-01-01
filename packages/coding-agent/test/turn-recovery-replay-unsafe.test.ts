@@ -23,6 +23,7 @@ import { createProviderErrorMessage } from "../../ai/src/providers/error-message
 import { streamFactoryDroidGemini } from "../../ai/src/providers/factory-droid/gemini";
 import { captureFetch, gemini as factoryGemini } from "../../ai/test/helpers/factory-droid";
 import { sessionMessagePersistenceKey } from "../src/session/turn-persistence";
+import * as providerExhaustion from "../src/session/provider-exhaustion";
 
 const USAGE: Usage = {
 	input: 0,
@@ -754,6 +755,47 @@ describe("TurnRecovery replay-unsafe output classification", () => {
 		expect(recovery.isFireworksFastFallbackEligible(makeMessage([{ type: "text", text: "   \n" }], fastModel))).toBe(
 			true,
 		);
+	});
+
+	it("excludes local soft-tool-requirement loop aborts from retries, fallback chains, and provider failure accounting", async () => {
+		const fallbackChains = { [`${model.provider}/${model.id}`]: ["openai/gpt-4o-mini"] };
+		const recovery = new TurnRecovery(createHost(model, modelRegistry, { fallbackChains }));
+		const softAbort: AssistantMessage = {
+			...makeMessage([], model),
+			errorMessage:
+				"Soft tool requirement 'task' was not satisfied after 3 forced turns; aborting to avoid an unbounded force loop.",
+			errorId: 0,
+		};
+		expect(recovery.isRetryableError(softAbort)).toBe(false);
+		expect(recovery.isHardErrorFallbackEligible(softAbort)).toBe(false);
+
+		const fastModel = getBundledModel("fireworks", "kimi-k3-fast");
+		if (!fastModel) throw new Error("Expected bundled model kimi-k3-fast");
+		const fastRecovery = new TurnRecovery(createHost(fastModel, modelRegistry));
+		expect(
+			fastRecovery.isFireworksFastFallbackEligible({
+				...softAbort,
+				api: fastModel.api,
+				provider: fastModel.provider,
+				model: fastModel.id,
+			}),
+		).toBe(false);
+
+		const spy = vi.spyOn(providerExhaustion, "recordProviderFailure");
+		try {
+			await recovery.recordProviderAvailabilityOutcome(softAbort);
+			expect(spy).not.toHaveBeenCalled();
+		} finally {
+			spy.mockRestore();
+		}
+
+		// Neighboring control: ordinary provider hard error on the same chain stays eligible.
+		const ordinaryError: AssistantMessage = {
+			...makeMessage([], model),
+			errorMessage: "provider error",
+			errorId: 0,
+		};
+		expect(recovery.isHardErrorFallbackEligible(ordinaryError)).toBe(true);
 	});
 
 	it("bars usage-backed payload-shaped overflows from the hard-error fallback chain", () => {
