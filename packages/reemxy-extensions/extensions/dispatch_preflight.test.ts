@@ -362,3 +362,52 @@ test("lead scheduling a suffixed owner survives another executor's progress and 
 		spy.mockRestore();
 	}
 });
+test("heredoc bodies and comments are not tokenized as redirects, while real outside writes remain blocked", async () => {
+	const allowedCtx = { cwd: "/allowed", agent: { kind: "sub" } } as ExtensionContext;
+	// Quoted heredoc containing `-> <sha>`, `rm -rf /outside`, and an unmatched apostrophe.
+	expect(
+		await call(
+			"bash",
+			{
+				command: [
+					"cat > /allowed/receipt.md <<'EOF'",
+					"rev-parse -> f1cdc08e637fa538283e6649daeec3ec8e07e7d4",
+					"rm -rf /outside",
+					"doesn't break lexing",
+					"EOF",
+				].join("\n"),
+			},
+			allowedCtx,
+		),
+	).toBeUndefined();
+	// Tab-stripped heredoc with `tee` must not treat `<<-` or `EOF` as write operands.
+	expect(
+		await call(
+			"bash",
+			{ command: "tee /allowed/receipt.md <<-EOF\n\ta > /outside/fake\n\tEOF" },
+			allowedCtx,
+		),
+	).toBeUndefined();
+	// Comment containing `->` must not be parsed as a redirect.
+	expect(
+		await call("bash", { command: "# step -> /outside/comment\ntouch /allowed/ok.txt" }, allowedCtx),
+	).toBeUndefined();
+	// Negative controls: real outside writes before/after heredocs stay blocked even with apostrophes inside body.
+	expect(
+		await call(
+			"bash",
+			{ command: "cat > /outside/secret.md <<'EOF'\nit's broken\nEOF" },
+			allowedCtx,
+		),
+	).toMatchObject({ block: true });
+	expect(
+		await call("bash", { command: "cat <<'EOF' > /outside/secret.md\nok\nEOF" }, allowedCtx),
+	).toMatchObject({ block: true });
+	expect(
+		await call(
+			"bash",
+			{ command: "cat > /allowed/ok.md <<'EOF'\nok\nEOF\ncat > /outside/after.md" },
+			allowedCtx,
+		),
+	).toMatchObject({ block: true });
+});
