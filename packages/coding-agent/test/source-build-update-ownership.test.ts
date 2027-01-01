@@ -8,7 +8,7 @@ import { runAutoUpdate } from "../src/cli/auto-update";
 import * as updateCli from "../src/cli/update-cli";
 import { resetSettingsForTest, Settings } from "../src/config/settings";
 import { checkForNewVersion } from "../src/main";
-import * as sharedWorker from "../src/subprocess/shared-worker";
+import * as sharedWorker from "../src/subprocess/detached";
 
 const BUILT = {
 	status: "built",
