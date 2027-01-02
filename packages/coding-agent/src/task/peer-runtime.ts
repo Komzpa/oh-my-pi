@@ -73,7 +73,7 @@ export class PeerRuntime {
 			void session
 				.sendCustomMessage(
 					{ customType: "peer-coordination", content, display: false },
-					{ deliverAs: "aside", wakeIdle: false },
+					{ deliverAs: "aside", triggerTurn: false, interruptWait: false, wakeIdle: false },
 				)
 				.catch(error => logger.debug("Peer notice failed", { id, error: String(error) }));
 		});
