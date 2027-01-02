@@ -15,6 +15,22 @@ import { resolveToCwd } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import type { TodoScheduleInputTask, TodoScheduleInput } from "@oh-my-pi/pi-tui/tools/todo-schedule";
 import { parseCommandArgs } from "@oh-my-pi/pi-coding-agent/utils/command-args";
 
+const POSIX_PSEUDO_DEVICES = new Set([
+	"/dev/null",
+	"/dev/stdout",
+	"/dev/stderr",
+	"/dev/stdin",
+	"/dev/zero",
+	"/dev/full",
+	"/dev/tty",
+]);
+
+export function isNonFilesystemTarget(target: string): boolean {
+	if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target)) return true;
+	if (POSIX_PSEUDO_DEVICES.has(target)) return true;
+	return target.startsWith("/dev/fd/") || target.startsWith("/dev/tcp/") || target.startsWith("/dev/udp/");
+}
+
 export function fileToolTargets(input: Record<string, unknown>): string[] {
 	const targets = [
 		typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : undefined,
@@ -36,7 +52,7 @@ export function fileToolTargets(input: Record<string, unknown>): string[] {
 			const unified = /^(?:--- a\/|\+\+\+ b\/)(.+)$/.exec(line.trim());
 			const target =
 				hashline?.[1]?.replace(/#[0-9a-f]{4}$/i, "") ?? patchFile?.[1] ?? patchMove?.[1] ?? unified?.[1];
-			if (target && target !== "/dev/null") targets.push(target);
+			if (target && !isNonFilesystemTarget(target)) targets.push(target);
 		}
 	}
 	return [...new Set(targets.filter((target): target is string => Boolean(target)))];
@@ -240,7 +256,7 @@ function shellActions(command: string, cwd: string, depth = 0): ShellAction[] {
 		if (token === ">" || token === ">>" || token === ">&") {
 			const target = decode(tokens[++i] ?? "");
 			if (token === ">&" && target && /^(?:\d+|-)$/.test(target)) continue;
-			if (target && target !== "&1" && target !== "&2" && target !== "/dev/null") targets.push(target);
+			if (target && target !== "&1" && target !== "&2" && !isNonFilesystemTarget(target)) targets.push(target);
 			continue;
 		}
 		if (token === "<" || token === "<<" || token === "<<-" || token === "<<<") {
@@ -546,7 +562,9 @@ export async function workerToolPreflight(
 	const targets = ["edit", "write", "ast_edit"].includes(event.toolName) ? fileToolTargets(input) : [];
 	for (const action of actions)
 		targets.push(
-			...[...action.targets, ...bashWriteTargets(action.argv)].map(target => path.resolve(action.cwd, target)),
+			...[...action.targets, ...bashWriteTargets(action.argv)]
+				.filter(target => !isNonFilesystemTarget(target))
+				.map(target => path.resolve(action.cwd, target)),
 		);
 	const root = await canonical(path.resolve(ctx.cwd));
 	const scope = workerRowScope(ctx);
@@ -565,10 +583,11 @@ export async function workerToolPreflight(
 	const roots = declared.length ? await Promise.all(declared.map(canonical)) : hasDeclaredScope ? [] : [root];
 	const resolvedTargets: string[] = [];
 	for (const target of targets) {
-		if (target.includes("://")) continue;
+		if (isNonFilesystemTarget(target)) continue;
 		const resolved = await canonical(
 			path.resolve(ctx.cwd, target.startsWith("~/") ? path.join(os.homedir(), target.slice(2)) : target),
 		);
+		if (isNonFilesystemTarget(resolved)) continue;
 		resolvedTargets.push(resolved);
 		for (const other of scope?.phases.flatMap(phase => phase.tasks) ?? []) {
 			if (rows.includes(other) || !holdsWriteCustody(other, scope?.registry)) continue;

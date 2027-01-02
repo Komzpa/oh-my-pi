@@ -424,3 +424,35 @@ test("subshell closing parens and /dev/null discards do not trigger false worktr
 		block: true,
 	});
 });
+test("non-filesystem control URIs and POSIX pseudo-devices are not resolved or blocked as worktree writes", async () => {
+	const allowedCtx = { cwd: "/allowed", agent: { kind: "sub" } } as ExtensionContext;
+	// Bash pseudo-devices and control URIs (must NOT become /allowed/agent:/Main or block /dev/tcp/* or tee /dev/null).
+	expect(
+		await call("bash", { command: "echo ok >/dev/tcp/127.0.0.1/56297" }, allowedCtx),
+	).toBeUndefined();
+	expect(
+		await call("bash", { command: "echo ok >/dev/udp/127.0.0.1/5353" }, allowedCtx),
+	).toBeUndefined();
+	expect(
+		await call("bash", { command: "echo ok | tee /dev/null" }, allowedCtx),
+	).toBeUndefined();
+	expect(
+		await call("bash", { command: "echo hi | tee agent://Main" }, allowedCtx),
+	).toBeUndefined();
+	expect(
+		await call("bash", { command: "echo hi >/dev/fd/3" }, allowedCtx),
+	).toBeUndefined();
+	// Direct write tool calls to control URIs and pseudo-devices.
+	expect(await call("write", { path: "agent://Main", content: "status" }, allowedCtx)).toBeUndefined();
+	expect(await call("write", { path: "/dev/null", content: "discard" }, allowedCtx)).toBeUndefined();
+	// Negative controls: real paths outside the worktree (including lookalikes) stay blocked.
+	expect(await call("bash", { command: "echo x > /etc/outside-worktree" }, allowedCtx)).toMatchObject({
+		block: true,
+	});
+	expect(await call("bash", { command: "echo x | tee /home/kom/outside-worktree" }, allowedCtx)).toMatchObject({
+		block: true,
+	});
+	expect(await call("bash", { command: "echo x > /dev/tcpx/127.0.0.1/80" }, allowedCtx)).toMatchObject({
+		block: true,
+	});
+});
