@@ -186,10 +186,12 @@ pub fn shell_reserved_command_names() -> Vec<&'static str> {
 	omp_shell::reserved_command_names()
 }
 
-/// `script` with the `\` dropped after each `<<EOF &&` (or `||`, `|`, `|&`)
-/// so the here-document body starts on the next line; `null` when nothing
-/// needs repair or the result would not parse. omp's bash tool runs commands
-/// through it.
+/// Drops stray `\` continuations after here-doc redirections (`<<EOF &&`, `||`,
+/// `|`, `|&`).
+///
+/// Returns the repaired script so the here-document body starts on the next
+/// line, or `null` when nothing needs repair or the result would not parse.
+/// omp's bash tool runs commands through it.
 #[napi]
 pub fn repair_heredoc_continuations(script: String) -> Option<String> {
 	let fixed = omp_shell::bash::syntax::repair_heredoc_continuations(script.as_bytes())?;
@@ -247,6 +249,8 @@ impl From<MinimizerOptions> for minimizer::MinimizerOptions {
 pub struct ShellOptions {
 	/// Environment variables to apply once per session.
 	pub session_env:   Option<HashMap<String, String>>,
+	/// Environment names removed after session import and snapshot sourcing.
+	pub unset_env:     Option<Vec<String>>,
 	/// Optional snapshot file to source on session creation.
 	pub snapshot_path: Option<String>,
 	/// Optional per-command output minimizer configuration.
@@ -264,6 +268,7 @@ impl From<ShellOptions> for CoreShellOptions {
 	fn from(value: ShellOptions) -> Self {
 		Self {
 			session_env:   value.session_env,
+			unset_env:     value.unset_env,
 			snapshot_path: value.snapshot_path,
 			minimizer:     value.minimizer.map(Into::into),
 			filesystem:    value.filesystem.map_or_default(ShellFilesystem::into_fs),
@@ -470,6 +475,8 @@ pub struct ShellExecuteOptions<'env> {
 	pub env:           Option<HashMap<String, String>>,
 	/// Environment variables to apply once per session.
 	pub session_env:   Option<HashMap<String, String>>,
+	/// Environment names removed after session import and snapshot sourcing.
+	pub unset_env:     Option<Vec<String>>,
 	/// Timeout in milliseconds before cancelling the command.
 	pub timeout_ms:    Option<u32>,
 	/// Optional snapshot file to source on session creation.
@@ -706,6 +713,7 @@ pub fn execute_shell<'env>(
 		cwd:           options.cwd,
 		env:           options.env,
 		session_env:   options.session_env,
+		unset_env:     options.unset_env,
 		timeout_ms:    options.timeout_ms,
 		snapshot_path: options.snapshot_path,
 		minimizer:     options.minimizer.map(Into::into),

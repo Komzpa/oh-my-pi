@@ -22,6 +22,7 @@ import {
 	WhichCachePolicy,
 } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
+import { backgroundShellPrefix } from "@oh-my-pi/pi-utils/background-priority";
 import { type FileLockHandle, tryAcquireFileLock, withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { $ } from "bun";
 import { Settings, settings } from "../config/settings";
@@ -32,6 +33,7 @@ import {
 	unsupportedProxyMessage,
 	withTimeoutSignal,
 } from "../utils/fetch-timeout";
+import { sha256File } from "../utils/file-hash";
 import {
 	BUILD_DOWNLOAD_TIMEOUT_MS,
 	type BuildAnswer,
@@ -244,7 +246,7 @@ export function parseUpdateArgs(
 async function getBunGlobalBinDir(): Promise<string | undefined> {
 	if (!$which("bun")) return undefined;
 	try {
-		const result = await $`bun pm bin -g`.quiet().nothrow();
+		const result = await $`${backgroundShellPrefix} bun pm bin -g`.quiet().nothrow();
 		if (result.exitCode !== 0) return undefined;
 		const output = result.text().trim();
 		return output.length > 0 ? output : undefined;
@@ -256,7 +258,7 @@ async function getBunGlobalBinDir(): Promise<string | undefined> {
 async function getNpmGlobalBinDir(): Promise<string | undefined> {
 	if (!$which("npm")) return undefined;
 	try {
-		const result = await $`npm prefix -g`.quiet().nothrow();
+		const result = await $`${backgroundShellPrefix} npm prefix -g`.quiet().nothrow();
 		if (result.exitCode !== 0) return undefined;
 		const prefix = result.text().trim();
 		if (prefix.length === 0) return undefined;
@@ -270,7 +272,7 @@ async function getHomebrewFormulaPrefix(): Promise<string | undefined> {
 	if (!$which("brew")) return undefined;
 	for (const formula of [HOMEBREW_FORMULA, APP_NAME]) {
 		try {
-			const result = await $`brew --prefix ${formula}`.quiet().nothrow();
+			const result = await $`${backgroundShellPrefix} brew --prefix ${formula}`.quiet().nothrow();
 			if (result.exitCode !== 0) continue;
 			const output = result.text().trim();
 			if (output.length > 0) return output;
@@ -282,7 +284,7 @@ async function getHomebrewFormulaPrefix(): Promise<string | undefined> {
 async function getMiseBinDirs(): Promise<string[]> {
 	if (!$which("mise")) return [];
 	try {
-		const result = await $`mise bin-paths ${MISE_TOOL}`.quiet().nothrow();
+		const result = await $`${backgroundShellPrefix} mise bin-paths ${MISE_TOOL}`.quiet().nothrow();
 		if (result.exitCode !== 0) return [];
 		return result
 			.text()
@@ -330,6 +332,52 @@ export function isSourceCheckout(): boolean {
 	return !isCompiledBinary() && !import.meta.dir.split(path.sep).includes("node_modules");
 }
 
+/** Provenance a local source build records beside its binary. */
+export interface SourceBuildInfo {
+	version: string;
+	sourceTree: string;
+	candidateSha256: string;
+}
+
+/**
+ * Provenance of the source build `binaryPath` belongs to, or undefined when it is not one.
+ *
+ * A local builder writes `build.json` (`{"status": "built", "source_tree", "candidate_sha256",
+ * "version"}`) beside the binary it produces, and installing that binary carries the file
+ * beside the installed target. Such a build is owned by whoever built it, so no updater may
+ * replace it. A missing, unreadable, partial, or stale record does not identify a source build,
+ * which keeps release and package-manager installs updating as before.
+ */
+export async function sourceBuildInfo(binaryPath: string): Promise<SourceBuildInfo | undefined> {
+	const resolved = tryRealpath(binaryPath);
+	if (!resolved) return undefined;
+	let record: unknown;
+	try {
+		record = await Bun.file(path.join(path.dirname(resolved), "build.json")).json();
+	} catch {
+		return undefined;
+	}
+	if (!isRecord(record) || record.status !== "built") return undefined;
+	const { version, source_tree: sourceTree, candidate_sha256: candidateSha256 } = record;
+	for (const field of [version, sourceTree, candidateSha256]) {
+		if (typeof field !== "string" || !field) return undefined;
+	}
+	try {
+		if ((await sha256File(resolved)) !== candidateSha256) return undefined;
+	} catch {
+		return undefined;
+	}
+	return { version: version as string, sourceTree: sourceTree as string, candidateSha256: candidateSha256 as string };
+}
+
+/**
+ * Whether the omp at `binaryPath` is built from source and so updated by its builder, not by
+ * `omp update`: a source checkout or a binary with a source-build record beside it.
+ */
+export async function isSourceOwned(binaryPath: string): Promise<boolean> {
+	return isSourceCheckout() || (await sourceBuildInfo(binaryPath)) !== undefined;
+}
+
 /**
  * Whether the running omp may install its own updates: not a source checkout
  * (git updates it), not kept by a managing app (Tern updates its omp itself),
@@ -337,8 +385,8 @@ export function isSourceCheckout(): boolean {
  * package-manager probes `omp update` runs.
  */
 export async function canSelfUpdate(): Promise<boolean> {
-	if (isSourceCheckout()) return false;
 	if (isPathInDirectory(isCompiledBinary() ? process.execPath : import.meta.dir, NIX_STORE_DIR)) return false;
+	if (await isSourceOwned(process.execPath)) return false;
 	return (await managedInstallName(process.execPath)) === undefined;
 }
 
@@ -921,7 +969,7 @@ export async function pruneBunInstallCache(
 
 async function resolveBunInstallCacheDir(): Promise<string | undefined> {
 	try {
-		const result = await $`bun pm cache`.quiet().nothrow();
+		const result = await $`${backgroundShellPrefix} bun pm cache`.quiet().nothrow();
 		if (result.exitCode !== 0) return undefined;
 		const output = result.text().trim();
 		return output.length > 0 ? output : undefined;
@@ -954,7 +1002,7 @@ export function resolveBunGlobalNodeModulesDirFromLocations({
 
 async function resolveBunGlobalNodeModulesDir(cacheDir: string): Promise<string | undefined> {
 	try {
-		const result = await $`bun pm bin -g`.quiet().nothrow();
+		const result = await $`${backgroundShellPrefix} bun pm bin -g`.quiet().nothrow();
 		const globalBinDir = result.exitCode === 0 ? result.text().trim() : undefined;
 		return resolveBunGlobalNodeModulesDirFromLocations({
 			globalDir: process.env.BUN_INSTALL_GLOBAL_DIR,
@@ -1017,7 +1065,7 @@ export function parseReportedVersion(output: string): string | undefined {
 
 async function reportedVersionAtPath(binaryPath: string): Promise<string | undefined> {
 	try {
-		const result = await $`${binaryPath} --version`.quiet().nothrow();
+		const result = await $`${backgroundShellPrefix} ${binaryPath} --version`.quiet().nothrow();
 		if (result.exitCode !== 0) return undefined;
 		return parseReportedVersion(result.text().trim());
 	} catch {
@@ -2334,6 +2382,12 @@ export async function runUpdateCommand(opts: UpdateOptions): Promise<UpdateOutco
 	const manager = ompPath ? await managedInstallName(ompPath) : undefined;
 	if (manager) {
 		const reason = `${ompPath} is installed and kept up to date by ${manager}; update it from ${manager}.`;
+		console.log(chalk.yellow(reason));
+		return { kind: "unsupported", reason };
+	}
+	const sourceBuild = ompPath ? await sourceBuildInfo(ompPath) : undefined;
+	if (sourceBuild) {
+		const reason = `${ompPath} is a source build (${sourceBuild.version}, tree ${sourceBuild.sourceTree}); rebuild it from source instead.`;
 		console.log(chalk.yellow(reason));
 		return { kind: "unsupported", reason };
 	}

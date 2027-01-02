@@ -13,6 +13,7 @@ import { isAdvisorTranscriptName } from "../advisor/transcript-recorder";
 import { getAgentTombstonePath } from "../registry/agent-tombstone";
 import { resolveSessionLeafId, type SessionEntry, type SessionHeader } from "./session-entries";
 import { loadSessionFile, parseSessionContent, type SessionLoadResult } from "./session-loader";
+import { loadSessionRestoreSummary } from "./session-restore-summary";
 
 const utf8Decoder = new TextDecoder();
 
@@ -57,6 +58,8 @@ export interface SubSessionScope {
 
 /** Read-only discovery scope and malformed-transcript reporting for child collectors. */
 export interface CollectSubSessionsOptions extends SubSessionScope {
+	/** Restore uses a compact incremental projection; exports must request full history. */
+	purpose?: "export";
 	onUnreadable?: UnreadableSubSessionHandler;
 }
 
@@ -74,7 +77,9 @@ export async function collectSubSessions(
 ): Promise<Record<string, SubSession>> {
 	const result: Record<string, SubSession> = {};
 	for (const found of await listSubSessionFiles(sessionFile, options)) {
-		const loaded = await loadCollectedSession(found.file);
+		const loaded = await (options.purpose !== "export" && !options.includeAdvisors && !options.includeCompressed
+			? loadSessionRestoreSummary(found.file)
+			: loadCollectedSession(found.file));
 		if (!loaded) continue;
 		const { entries: fileEntries, malformedRecords, invalidHeader } = loaded;
 		// Empty files load as [] and are skipped; a corrupt or missing header is reported so exports do
@@ -87,7 +92,10 @@ export async function collectSubSessions(
 				parent: found.parent,
 				header,
 				entries,
-				leafId: resolveSessionLeafId(entries),
+				leafId:
+					"restoreLeafId" in loaded && (typeof loaded.restoreLeafId === "string" || loaded.restoreLeafId === null)
+						? loaded.restoreLeafId
+						: resolveSessionLeafId(entries),
 				aborted: found.aborted,
 				malformedRecords,
 			};
