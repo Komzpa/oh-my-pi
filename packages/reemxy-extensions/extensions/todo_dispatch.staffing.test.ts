@@ -216,6 +216,41 @@ test("context leaves consumed staffing notices unchanged while withdrawing uncon
 	expect(changedVisible[1]).toBe(consumedStaffing);
 });
 
+test("context freezes rewritten and dropped tail staffing notices across subsequent turns", async () => {
+	const h = await harness([structuredClone(failed)]);
+	await h.hooks.get("turn_start")({}, h.ctx);
+	const base = h.notices.find(notice => notice.customType === "todo-gate-staffing");
+	expect(base).toBeDefined();
+	const user = { role: "user", content: "continue", timestamp: 1 };
+	const staleStaffing = { ...base, role: "custom", content: "Old queued staffing warning", timestamp: 2 };
+	const tailStaffing = { ...base, role: "custom", content: "Outdated tail staffing warning", timestamp: 3 };
+	const assistant = { role: "assistant", content: [{ type: "text", text: "Handled" }], stopReason: "stop", timestamp: 4 };
+
+	// Turn 1: staleStaffing dropped, tailStaffing rewritten to live staffing text.
+	const turn1 = await h.hooks.get("context")({ messages: [user, staleStaffing, tailStaffing] }, h.ctx);
+	const vis1 = turn1.messages.filter(message => !message.runtimeSupervisor);
+	expect(vis1).toHaveLength(2);
+	const projected = vis1[1];
+	expect(projected.content).toContain(failed.content);
+	expect(projected.content).not.toBe(tailStaffing.content);
+
+	// Turn 2: owners restored so no staffing rows remain, assistant reply follows — Turn 1 prefix stays identical.
+	h.ctx.getAsyncJobSnapshot = () => ({ running: [], recent: [], nonJobAgents: [{ id: failed.schedule.owner, live: true }] });
+	const turn2 = await h.hooks.get("context")({ messages: [user, staleStaffing, tailStaffing, assistant] }, h.ctx);
+	const vis2 = turn2.messages.filter(message => !message.runtimeSupervisor);
+	expect(vis2).toEqual([user, projected, assistant]);
+	expect(vis2[1]).toBe(projected);
+
+	// Negative control: dropped tail staffing warning stays dropped after an assistant reply.
+	const droppedTail = { ...base, role: "custom", content: "No-longer-needed staffing warning", timestamp: 5 };
+	const reply2 = { role: "assistant", content: [{ type: "text", text: "Idle" }], stopReason: "stop", timestamp: 6 };
+	const turn3 = await h.hooks.get("context")({ messages: [user, staleStaffing, tailStaffing, assistant, droppedTail] }, h.ctx);
+	expect(turn3.messages.filter(message => !message.runtimeSupervisor)).toEqual([user, projected, assistant]);
+	const turn4 = await h.hooks.get("context")({ messages: [user, staleStaffing, tailStaffing, assistant, droppedTail, reply2] }, h.ctx);
+	expect(turn4.messages.filter(message => !message.runtimeSupervisor)).toEqual([user, projected, assistant, reply2]);
+	expect(turn4.messages.filter(message => !message.runtimeSupervisor)[1]).toBe(projected);
+});
+
 test("task also refuses a row owned by an ordinary running job", async () => {
 	const h = await harness([structuredClone(failed)]);
 	h.ctx.getAsyncJobSnapshot = () => ({

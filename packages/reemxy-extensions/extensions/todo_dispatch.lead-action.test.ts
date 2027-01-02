@@ -172,26 +172,30 @@ test("scope changes notify the current live continuation instead of the historic
 });
 
 
-test("context replaces consumed dispatcher snapshots and duplicate wake-only replies without losing work", async () => {
+test("context preserves consumed dispatcher wakes and replies so prefix bindings stay intact", async () => {
 	const h = await harness([]);
 	const wake = (text, extra = {}) => ({ role: "custom", customType: "todo-dispatch-action-required", content: text, display: false, attribution: "agent", timestamp: 1, ...extra });
 	const reply = text => ({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: 2 });
 	const human = { role: "user", content: "Real request", timestamp: 0 };
+	const oldWake = wake("Old demand");
 	const firstReply = reply("Unchanged status");
+	const newerWake = wake("Newer demand");
 	const lastReply = reply("Unchanged status");
+	const earlierWake = wake("Latest earlier demand");
 	const changedReply = reply("New finding");
 	const latestWake = wake("Current demand");
 	const call = { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a.txt" } }], timestamp: 3 };
 	const result = { role: "toolResult", toolCallId: "call-1", toolName: "read", content: [{ type: "text", text: "Useful result" }], isError: false, timestamp: 4 };
-	const input = [human, wake("Old demand"), firstReply, wake("Newer demand"), lastReply, wake("Latest earlier demand"), changedReply, call, result, latestWake];
+	const input = [human, oldWake, firstReply, newerWake, lastReply, earlierWake, changedReply, call, result, latestWake];
 	const before = structuredClone(input);
 	const shaped = await h.hooks.get("context")({ messages: input }, h.ctx);
-	expect(shaped.messages).toEqual([human, lastReply, changedReply, call, result]);
+	expect(shaped.messages).toEqual([human, oldWake, firstReply, newerWake, lastReply, earlierWake, changedReply, call, result]);
+	for (let i = 0; i < input.length - 1; i++) expect(shaped.messages[i]).toBe(input[i]);
 	// Model projection must not rewrite the journal/transcript objects it received.
 	expect(input).toEqual(before);
 });
 
-test("context keeps replies separated by real input, peer notices, visible notices and tool work", async () => {
+test("context keeps consumed wakes and replies across real input, peer notices, visible notices and tool work", async () => {
 	const h = await harness([]);
 	const wake = () => ({ role: "custom", customType: "todo-dispatch-action-required", content: "Demand", display: false, attribution: "agent", timestamp: 1 });
 	const reply = () => ({ role: "assistant", content: [{ type: "text", text: "Same text" }], stopReason: "stop", timestamp: 2 });
@@ -205,15 +209,18 @@ test("context keeps replies separated by real input, peer notices, visible notic
 		{ role: "toolResult", toolCallId: "call-2", toolName: "todo", content: [{ type: "text", text: "Plan" }], timestamp: 3 },
 	];
 	for (const boundary of boundaries) {
+		const firstWake = wake();
 		const earlier = reply();
-		const later = reply();
 		const latest = wake();
-		const shaped = await h.hooks.get("context")({ messages: [wake(), earlier, boundary, latest, later] }, h.ctx);
-		expect(shaped.messages).toEqual([earlier, boundary, later]);
+		const later = reply();
+		const shaped = await h.hooks.get("context")({ messages: [firstWake, earlier, boundary, latest, later] }, h.ctx);
+		expect(shaped.messages).toEqual([firstWake, earlier, boundary, latest, later]);
+		expect(shaped.messages[0]).toBe(firstWake);
+		expect(shaped.messages[3]).toBe(latest);
 	}
 });
 
-test("context strips consumed action wakes unconditionally and marks unconsumed tail wakes as per-call", async () => {
+test("context keeps consumed action wakes intact and does not mark unconsumed tail wakes as per-call", async () => {
 	const h = await harness([]);
 	const wake = (text, timestamp) => ({ role: "custom", customType: "todo-dispatch-action-required", content: text, display: false, attribution: "agent", timestamp });
 	const human = { role: "user", content: "Real request", timestamp: 0 };
@@ -221,23 +228,61 @@ test("context strips consumed action wakes unconditionally and marks unconsumed 
 	const assistant = { role: "assistant", content: [{ type: "text", text: "Handled" }], stopReason: "stop", timestamp: 2 };
 	const tailWake = wake("Unconsumed tail wake", 3);
 
-	// No demand: consumed wake stripped, unconsumed tail wake stripped.
+	// No demand: consumed wake stays intact, unconsumed tail wake dropped.
 	const noDemand = await h.hooks.get("context")({ messages: [human, consumed, assistant, tailWake] }, h.ctx);
-	expect(noDemand.messages).toEqual([human, assistant]);
+	expect(noDemand.messages).toEqual([human, consumed, assistant]);
+	expect(noDemand.messages[1]).toBe(consumed);
 
-	// Demand present: consumed wake stays stripped (never re-inserted or rewritten in prefix).
+	// Demand present: consumed wake stays intact and reference-identical.
 	h.phases[0].tasks.push({ content: "Repair route geometry", status: "pending", schedule: { dependencies: [] } });
 	const consumedOnly = await h.hooks.get("context")({ messages: [human, consumed, assistant] }, h.ctx);
-	expect(consumedOnly.messages).toEqual([human, assistant]);
+	expect(consumedOnly.messages).toEqual([human, consumed, assistant]);
 	expect(consumedOnly.messages[0]).toBe(human);
-	expect(consumedOnly.messages[1]).toBe(assistant);
+	expect(consumedOnly.messages[1]).toBe(consumed);
+	expect(consumedOnly.messages[2]).toBe(assistant);
 
-	// Demand present with unconsumed tail wake: kept with fresh content and marked per-call.
+	// Demand present with unconsumed tail wake: kept with fresh content and NOT marked per-call
+	// so AnthropicThreadTurn stays eligible instead of toggling off between adjacent turns.
 	const withTail = await h.hooks.get("context")({ messages: [human, consumed, assistant, tailWake] }, h.ctx);
-	expect(withTail.messages.slice(0, 2)).toEqual([human, assistant]);
-	expect(withTail.messages).toHaveLength(3);
-	expect(withTail.messages[2].content).toContain("Repair route geometry");
-	expect(isPerCallContextMessage(withTail.messages[2])).toBe(true);
+	expect(withTail.messages.slice(0, 3)).toEqual([human, consumed, assistant]);
+	expect(withTail.messages[1]).toBe(consumed);
+	expect(withTail.messages).toHaveLength(4);
+	expect(withTail.messages[3].content).toContain("Repair route geometry");
+	expect(isPerCallContextMessage(withTail.messages[3])).toBe(false);
+});
+
+test("context freezes projected and dropped tail action wakes across subsequent turns", async () => {
+	const h = await harness([{ content: "Repair route geometry", status: "pending", schedule: { dependencies: [] } }]);
+	const wake = (text, timestamp) => ({ role: "custom", customType: "todo-dispatch-action-required", content: text, display: false, attribution: "agent", timestamp });
+	const human = { role: "user", content: "Real request", timestamp: 0 };
+	const staleWake1 = wake("Stale queued wake", 1);
+	const tailWake2 = wake("Placeholder wake", 2);
+	const assistant = { role: "assistant", content: [{ type: "text", text: "Dispatched" }], stopReason: "stop", timestamp: 3 };
+
+	// Turn 1: staleWake1 dropped, tailWake2 rewritten to fresh demand, not marked per-call.
+	const turn1 = await h.hooks.get("context")({ messages: [human, staleWake1, tailWake2] }, h.ctx);
+	expect(turn1.messages).toHaveLength(2);
+	const projected2 = turn1.messages[1];
+	expect(projected2.content).toContain("Repair route geometry");
+	expect(projected2.content).not.toBe(tailWake2.content);
+	expect(isPerCallContextMessage(projected2)).toBe(false);
+
+	// Turn 2: demand clears, assistant reply follows — exact Turn 1 prefix is preserved by reference.
+	h.phases[0].tasks.length = 0;
+	const turn2 = await h.hooks.get("context")({ messages: [human, staleWake1, tailWake2, assistant] }, h.ctx);
+	expect(turn2.messages).toEqual([human, projected2, assistant]);
+	expect(turn2.messages[0]).toBe(human);
+	expect(turn2.messages[1]).toBe(projected2);
+	expect(turn2.messages[2]).toBe(assistant);
+
+	// Negative control: tail wake dropped when !demand stays dropped after an assistant reply.
+	const droppedTail = wake("No-demand tail wake", 4);
+	const reply2 = { role: "assistant", content: [{ type: "text", text: "Idle" }], stopReason: "stop", timestamp: 5 };
+	const turn3 = await h.hooks.get("context")({ messages: [human, staleWake1, tailWake2, assistant, droppedTail] }, h.ctx);
+	expect(turn3.messages).toEqual([human, projected2, assistant]);
+	const turn4 = await h.hooks.get("context")({ messages: [human, staleWake1, tailWake2, assistant, droppedTail, reply2] }, h.ctx);
+	expect(turn4.messages).toEqual([human, projected2, assistant, reply2]);
+	expect(turn4.messages[1]).toBe(projected2);
 });
 
 test("retired approach loses its stale demand while full worker feedback reaches the next model request", async () => {
