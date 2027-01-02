@@ -1150,6 +1150,25 @@ export function extractIntent(args: Record<string, unknown>): {
 }
 
 /**
+ * Preserve a model-emitted `INTENT_FIELD` ("i") when a `beforeToolCall` hook
+ * rewrites intent-stripped execution arguments, so live replay, prompt caching,
+ * signed thinking prefix bindings, and `tool_execution_start` journaling agree.
+ */
+function preserveToolCallIntent(existing: unknown, next: Record<string, unknown>): Record<string, unknown> {
+	if (
+		!existing ||
+		typeof existing !== "object" ||
+		Array.isArray(existing) ||
+		!Object.hasOwn(existing, INTENT_FIELD) ||
+		Object.hasOwn(next, INTENT_FIELD)
+	) {
+		return next;
+	}
+	const merged = { [INTENT_FIELD]: (existing as Record<string, unknown>)[INTENT_FIELD], ...next };
+	return Bun.deepEquals(existing, merged) ? (existing as Record<string, unknown>) : merged;
+}
+
+/**
  * Main loop logic shared by agentLoop and agentLoopContinue.
  */
 async function runLoop(
@@ -3528,7 +3547,7 @@ async function prepareToolCallDispatch(
 			// Bake the revision into the message itself. On the streamed path this
 			// precedes every consumer snapshot, so there is exactly one version of
 			// the call anywhere downstream.
-			toolCall.arguments = beforeResult.args;
+			toolCall.arguments = preserveToolCallIntent(toolCall.arguments, beforeResult.args);
 			entry.args = revised;
 		}
 	}
@@ -4199,7 +4218,7 @@ async function executeToolCalls(
 				record.executionArgs = undefined;
 				try {
 					const revised = validateAgentToolArguments(tool, { ...toolCall, arguments: gateResult.args });
-					toolCall.arguments = gateResult.args;
+					toolCall.arguments = preserveToolCallIntent(toolCall.arguments, gateResult.args);
 					record.args = revised;
 					record.interruptible = resolveToolInterruptible(tool, revised);
 					record.handlesToolInterrupt = record.interruptible && tool.handlesToolInterrupt === true;
