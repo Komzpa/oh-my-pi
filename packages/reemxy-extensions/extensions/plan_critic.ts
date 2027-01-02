@@ -271,15 +271,25 @@ export default function planCritic(pi: ExtensionAPI, ownerRunStates: (ctx: Exten
 		}
 	};
 	const notify = (escalated: boolean) => {
-		if (!binding || !pendingActions(binding).length || binding.notified || binding.wakes > 0) return;
+		if (!binding || binding.notified || binding.wakes > 0) return;
+		const actions = pendingActions(binding);
+		if (!actions.length) return;
+		const formattedActions = actions.map(item => {
+			const extra = [
+				item.dependency ? `dependency=${JSON.stringify(item.dependency)}` : "",
+				item.newRows?.length ? `newRows=${JSON.stringify(item.newRows)}` : "",
+			].filter(Boolean).join(", ");
+			return `- actionId=${JSON.stringify(item.id)} kind=${item.kind} row=${JSON.stringify(item.row)}${extra ? ` (${extra})` : ""}: ${item.next} — ${item.reason}`;
+		}).join("\n");
 		pi.sendMessage(
 			{
 				customType: PLAN_CRITIC_ENTRY,
 				display: true,
 				content: prompt.render(bindingBrief, {
 					verdictId: binding.id,
+					actions: formattedActions,
 				}),
-				details: { verdictId: binding.id, escalated },
+				details: { verdictId: binding.id, actionIds: actions.map(item => item.id), escalated },
 			},
 			{ deliverAs: "steer", triggerTurn: true },
 		);
@@ -354,7 +364,10 @@ export default function planCritic(pi: ExtensionAPI, ownerRunStates: (ctx: Exten
 				throw new Error("Plan critic named an unknown row");
 			for (const action of verdict.actions.filter(action => action.severity !== "blocker")) {
 				const row = phases(ctx).flatMap(phase => phase.tasks).find(row => row.content === action.row);
-				ctx.updateTodoSchedule?.(action.row, { auditFollowUps: [...new Set([...(row?.schedule?.auditFollowUps ?? []), action.next])] });
+				const auditFollowUps = [...new Set([...(row?.schedule?.auditFollowUps ?? []), action.next])];
+				ctx.updateTodoSchedule?.(action.row, { auditFollowUps });
+				const snapshotRow = current.flatMap(phase => phase.tasks).find(item => item.content === action.row);
+				if (snapshotRow) snapshotRow.schedule = { ...snapshotRow.schedule, auditFollowUps };
 			}
 			const trajectories = rowTrajectories(current, owners);
 			const addressed: Binding["addressed"] = {};

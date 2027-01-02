@@ -589,3 +589,54 @@ test("an authoritative unknown run supersedes a stale completed executor receipt
 	const before = makePlan();
 	expect(actionObserved(dispatch, before, plan, { content: dispatch.row, owner: "New-2", running: false })).toBe(false);
 });
+
+test("critic steer notice includes pending blocker action details and excludes later or escalate actions", async () => {
+	const splitAction: PlanAction = {
+		id: "split-collateral",
+		severity: "blocker",
+		kind: "split",
+		row: "Collateral",
+		newRows: ["Measure", "Release"],
+		reason: "new evidence contradicts completion",
+		next: "Split into measurement and release rows",
+	};
+	const laterAction: PlanAction = {
+		id: "later-polish",
+		severity: "later",
+		kind: "dispatch",
+		row: "Labels",
+		reason: "non-blocking cleanup",
+		next: "Polish label wording later",
+	};
+	const escalateAction: PlanAction = {
+		id: "escalate-scope",
+		severity: "blocker",
+		kind: "escalate",
+		row: "Labels",
+		reason: "needs owner choice",
+		next: "Ask owner about scope",
+	};
+	const h = harness([], { ...verdict, actions: [action, splitAction, laterAction, escalateAction] });
+	await h.event("session_start");
+	await settle();
+	expect(h.notices).toHaveLength(1);
+	const binding = h.entries.filter(entry => entry.customType === PLAN_CRITIC_ENTRY).at(-1)!.data as Binding;
+	const notice = h.notices[0]!;
+	expect(notice.content).toContain(binding.id);
+	expect(notice.content).not.toContain("FIX NOW");
+	expect(notice.content).toContain(`actionId="${action.id}"`);
+	expect(notice.content).toContain(`kind=${action.kind}`);
+	expect(notice.content).toContain(`row="${action.row}"`);
+	expect(notice.content).toContain(`dependency="${action.dependency}"`);
+	expect(notice.content).toContain(action.next);
+	expect(notice.content).toContain(action.reason);
+	expect(notice.content).toContain(`actionId="${splitAction.id}"`);
+	expect(notice.content).toContain('newRows=["Measure","Release"]');
+	expect(notice.content).toContain(splitAction.next);
+	expect(notice.content).toContain(splitAction.reason);
+	expect(notice.content).not.toContain(laterAction.id);
+	expect(notice.content).not.toContain(laterAction.next);
+	expect(notice.content).not.toContain(escalateAction.id);
+	expect(notice.content).not.toContain(escalateAction.next);
+	expect((notice.details as { actionIds?: string[] }).actionIds).toEqual([action.id, splitAction.id]);
+});
