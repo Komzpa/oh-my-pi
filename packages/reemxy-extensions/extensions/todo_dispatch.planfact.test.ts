@@ -116,3 +116,50 @@ test("time note and todo forecast consume the same seeded cross-session calibrat
     expect(note).not.toContain("0 origins, 0 sessions");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
+
+test("overdue minute drift does not re-emit an unchanged time note inside five minutes", async () => {
+  let current = now;
+  clock = spyOn(Date, "now").mockImplementation(() => current);
+  const cwd = await mkdtemp(join(tmpdir(), "planfact-drift-"));
+  const plan = [{ name: "Ship", tasks: [{ content: "Publish", status: "blocked", blocker: "May I publish?", schedule: { owner: "PushWorker", reestimateCount: 0, cumulativeReestimateCount: 3 } }] }];
+  const branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: { phases: plan } } }];
+  const handlers = new Map();
+  const sent = [];
+  const api = {
+    on: (event, handler) => handlers.set(event, handler), getActiveTools: () => ["task", "todo"],
+    pi: { forecastTodoPlan, formatPlanForecast, formatTaskForecast, getLatestTodoPhasesFromEntries, readGoalDeadline: () => ({ goalId: "goal", deadlineAt: now - 15 * 60_000 }) },
+    appendEntry: () => {},
+    sendMessage: (message, options) => {
+      sent.push({ message, options });
+      branch.push({ type: "custom_message", ...message, timestamp: new Date(current).toISOString() });
+    },
+  };
+  const ctx = { cwd, sessionManager: { getHeader: () => ({ id: "root" }), getBranch: () => branch },
+    getAsyncJobSnapshot: () => ({ running: [], recent: [] }), getTaskMaxConcurrency: () => 4,
+    isIdle: () => false, hasPendingMessages: () => false, setTimeout: () => ({}), clearTimer: () => {},
+    getLastAssistantText: () => "Nothing new. Still waiting." };
+  try {
+    await todoDispatch(api);
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].message.content).toContain("SLIPPED by 15m");
+
+    // 60s later: SLIPPED by 15m -> 16m with unchanged rows/blockers must NOT re-emit.
+    current = now + 60_000;
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(1);
+
+    // Negative control 1: real blocker change emits immediately.
+    plan[0].tasks[0].blocker = "May I push the tag?";
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].message.content).toContain("SLIPPED by 16m");
+    expect(sent[1].message.content).toContain("May I push the tag?");
+
+    // Negative control 2: after five minutes, unchanged state repeats with fresh slip minutes.
+    current = now + 60_000 + leadNotes.LEAD_NOTE_INTERVAL_MS;
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(3);
+    expect(sent[2].message.content).toContain("SLIPPED by 21m");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});

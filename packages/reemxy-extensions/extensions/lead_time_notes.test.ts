@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendTimedNote, LEAD_NOTE_INTERVAL_MS } from "./lead_time_notes";
+import { appendTimedNote, LEAD_NOTE_INTERVAL_MS, timedNoteDue } from "./lead_time_notes";
 
 test("lead reminders append once, stay quiet between turns, then repeat after five minutes", async () => {
 	const branch: unknown[] = [];
@@ -57,4 +57,35 @@ test("a busy note check selects note metadata without hydrating 300k unrelated n
 	const pi = { sendMessage: () => { throw new Error("duplicated unchanged note"); } } as never;
 	for (let i = 0; i < 20; i++) expect(await appendTimedNote(pi, ctx, "lead-note", "same", "same", "12:30", true, 2000)).toBe(false);
 	expect(examined).toBe(20);
+});
+
+test("an in-flight queued aside suppresses identical repeats before journal persistence", async () => {
+	const sent: Array<{ content: unknown; semanticKey: unknown }> = [];
+	const ctx = { sessionManager: { getBranch: () => [] } } as never;
+	const pi = {
+		sendMessage: async (message: { content: unknown; details?: { semanticKey?: unknown } }) => {
+			// Deliberately do NOT append to sessionManager.getBranch(): simulates an aside still in queue.
+			sent.push({ content: message.content, semanticKey: message.details?.semanticKey });
+		},
+	} as never;
+	const start = Date.UTC(2027, 0, 2, 6, 39, 16);
+
+	expect(timedNoteDue(ctx, "todo-dispatch-time-note", "same-key", true, start)).toBe(true);
+	expect(await appendTimedNote(pi, ctx, "todo-dispatch-time-note", "first", "same-key", "10:39", true, start)).toBe(true);
+	expect(sent).toHaveLength(1);
+
+	// 10s later with identical semanticKey: suppressed even though branch is still empty.
+	expect(timedNoteDue(ctx, "todo-dispatch-time-note", "same-key", true, start + 10_000)).toBe(false);
+	expect(await appendTimedNote(pi, ctx, "todo-dispatch-time-note", "duplicate", "same-key", "10:39", true, start + 10_000)).toBe(false);
+	expect(sent).toHaveLength(1);
+
+	// Negative control 1: changed semanticKey emits immediately.
+	expect(timedNoteDue(ctx, "todo-dispatch-time-note", "changed-key", true, start + 10_000)).toBe(true);
+	expect(await appendTimedNote(pi, ctx, "todo-dispatch-time-note", "changed", "changed-key", "10:39", true, start + 10_000)).toBe(true);
+	expect(sent).toHaveLength(2);
+
+	// Negative control 2: after LEAD_NOTE_INTERVAL_MS, same semanticKey emits again.
+	expect(timedNoteDue(ctx, "todo-dispatch-time-note", "changed-key", true, start + 10_000 + LEAD_NOTE_INTERVAL_MS)).toBe(true);
+	expect(await appendTimedNote(pi, ctx, "todo-dispatch-time-note", "repeat", "changed-key", "10:44", true, start + 10_000 + LEAD_NOTE_INTERVAL_MS)).toBe(true);
+	expect(sent).toHaveLength(3);
 });
