@@ -2630,8 +2630,19 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
   // Legacy hosts can render advice, but cannot safely schedule autonomous wakes until upgraded.
   let cachedStatic: { key: string; text: string } | null = null;
   let cachedDecision: { key: string; decision: DispatchDecision } | null = null;
-  const actionWakeProjection = new WeakMap<object, AgentMessage | null>();
-  const staffingProjection = new WeakMap<object, AgentMessage | null>();
+  const MAX_PROJECTION_CACHE = 512;
+  const actionWakeProjection = new Map<string, string | null>();
+  const staffingProjection = new Map<string, string | null>();
+  const rememberProjection = (cache: Map<string, string | null>, key: string, value: string | null) => {
+    if (cache.has(key)) cache.delete(key);
+    cache.set(key, value);
+    if (cache.size > MAX_PROJECTION_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  };
+  const baseProjectionKey = (message: { customType?: unknown; timestamp?: unknown; content?: unknown }) =>
+    `${String(message.customType ?? "")}\0${String(message.timestamp ?? "")}\0${typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "")}`;
   let pendingAutoForecastMissAt: number | null = null;
   let lastWakeKey: string | null = null;
   let persistedChildren: PersistedChild[] = [];
@@ -6977,8 +6988,10 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
     let messages = isMain(ctx) && event.messages.some(isIgnoredDemand) ? event.messages.filter(message => !isIgnoredDemand(message)) : event.messages;
     // Keep consumed wakes and assistant replies untouched so Anthropic prompt caching
     // and signed thinking prefix bindings remain append-only. Only unconsumed tail wakes
-    // are deduplicated/refreshed, and their rendered form is frozen via WeakMap once
-    // an assistant reply follows them.
+    // are deduplicated/refreshed, and their rendered form is frozen in a bounded Map
+    // keyed by content/timestamp/occurrence (since ExtensionRunner wraps messages in
+    // fresh Proxy instances per call). Rewrites mutate in place to preserve historyIndex
+    // and avoid markPerCallContextMessage.
     const isActionWake = message => message.role === "custom" && message.customType === "todo-dispatch-action-required" && message.display === false && message.attribution === "agent";
     if (isMain(ctx) && messages.some(isActionWake)) {
       const lastAssistantIndex = messages.findLastIndex(message => message.role === "assistant");
@@ -6996,20 +7009,27 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       const receipt = demand ? recoveryReceipt(ctx) : undefined;
       const misses = demand && receipt?.key === demand.key ? receipt.misses : 0;
       const rendered = demand ? prompt.render(dispatchWakeInstructions, { ...demand, misses, escalation: misses > 0 }).trim() : undefined;
+      const seenActionWakes = new Map<string, number>();
       messages = messages.flatMap((message, index) => {
         if (!isActionWake(message)) return [message];
+        const base = baseProjectionKey(message);
+        const occ = seenActionWakes.get(base) ?? 0;
+        seenActionWakes.set(base, occ + 1);
+        const key = `${base}\0${occ}`;
         if (index <= lastAssistantIndex) {
-          if (!actionWakeProjection.has(message)) return [message];
-          const stable = actionWakeProjection.get(message);
-          return stable ? [stable] : [];
+          if (!actionWakeProjection.has(key)) return [message];
+          const stable = actionWakeProjection.get(key);
+          if (stable === null || stable === undefined) return [];
+          if (stable !== message.content) message.content = stable;
+          return [message];
         }
         if (index !== latestUnconsumedIndex || !rendered) {
-          actionWakeProjection.set(message, null);
+          rememberProjection(actionWakeProjection, key, null);
           return [];
         }
-        const projected = rendered === message.content ? message : { ...message, content: rendered };
-        actionWakeProjection.set(message, projected);
-        return [projected];
+        rememberProjection(actionWakeProjection, key, rendered);
+        if (rendered !== message.content) message.content = rendered;
+        return [message];
       });
     }
     const lastAssistantIndexForStaffing = messages.findLastIndex(message => message.role === "assistant");
@@ -7028,20 +7048,27 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
         const rows = staffingRows(phases, leadDisplayContext(ctx, phases, currentDecision(ctx))).filter(row => !refusals.has(row.content));
         rendered = rows.length ? prompt.render(gateNoticeInstructions, staffingData(rows)).trim() : undefined;
       }
+      const seenStaffing = new Map<string, number>();
       messages = messages.flatMap((message, index) => {
         if (!isStaffing(message)) return [message];
+        const base = baseProjectionKey(message);
+        const occ = seenStaffing.get(base) ?? 0;
+        seenStaffing.set(base, occ + 1);
+        const key = `${base}\0${occ}`;
         if (index <= lastAssistantIndexForStaffing) {
-          if (!staffingProjection.has(message)) return [message];
-          const stable = staffingProjection.get(message);
-          return stable ? [stable] : [];
+          if (!staffingProjection.has(key)) return [message];
+          const stable = staffingProjection.get(key);
+          if (stable === null || stable === undefined) return [];
+          if (stable !== message.content) message.content = stable;
+          return [message];
         }
         if (index !== lastUnconsumedStaffingIndex || !rendered) {
-          staffingProjection.set(message, null);
+          rememberProjection(staffingProjection, key, null);
           return [];
         }
-        const projected = rendered === message.content ? message : { ...message, content: rendered };
-        staffingProjection.set(message, projected);
-        return [projected];
+        rememberProjection(staffingProjection, key, rendered);
+        if (rendered !== message.content) message.content = rendered;
+        return [message];
       });
     }
     // Retire generated scope/deadline questions from older sessions. A slipped

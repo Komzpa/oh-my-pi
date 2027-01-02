@@ -257,6 +257,7 @@ test("context freezes projected and dropped tail action wakes across subsequent 
 	const human = { role: "user", content: "Real request", timestamp: 0 };
 	const staleWake1 = wake("Stale queued wake", 1);
 	const tailWake2 = wake("Placeholder wake", 2);
+	const originalTailContent = tailWake2.content;
 	const assistant = { role: "assistant", content: [{ type: "text", text: "Dispatched" }], stopReason: "stop", timestamp: 3 };
 
 	// Turn 1: staleWake1 dropped, tailWake2 rewritten to fresh demand, not marked per-call.
@@ -264,7 +265,7 @@ test("context freezes projected and dropped tail action wakes across subsequent 
 	expect(turn1.messages).toHaveLength(2);
 	const projected2 = turn1.messages[1];
 	expect(projected2.content).toContain("Repair route geometry");
-	expect(projected2.content).not.toBe(tailWake2.content);
+	expect(projected2.content).not.toBe(originalTailContent);
 	expect(isPerCallContextMessage(projected2)).toBe(false);
 
 	// Turn 2: demand clears, assistant reply follows — exact Turn 1 prefix is preserved by reference.
@@ -283,6 +284,53 @@ test("context freezes projected and dropped tail action wakes across subsequent 
 	const turn4 = await h.hooks.get("context")({ messages: [human, staleWake1, tailWake2, assistant, droppedTail, reply2] }, h.ctx);
 	expect(turn4.messages).toEqual([human, projected2, assistant, reply2]);
 	expect(turn4.messages[1]).toBe(projected2);
+});
+
+test("context freezes action wake projections in place across fresh Proxy clones per call", async () => {
+	const h = await harness([{ content: "Repair route geometry", status: "pending", schedule: { dependencies: [] } }]);
+	const wrap = list => list.map(item => new Proxy(structuredClone(item), {}));
+	const wake = (text, timestamp) => ({ role: "custom", customType: "todo-dispatch-action-required", content: text, display: false, attribution: "agent", timestamp });
+	const human = { role: "user", content: "Real request", timestamp: 0 };
+	// Exact duplicate timestamp and content: occurrence key keeps the dropped copy distinct from the kept tail copy.
+	const dupWake1 = wake("Duplicate wake", 10);
+	const dupWake2 = wake("Duplicate wake", 10);
+	const assistant = { role: "assistant", content: [{ type: "text", text: "Handled" }], stopReason: "stop", timestamp: 20 };
+
+	// Turn 1 (unconsumed): dupWake1 dropped, dupWake2 rewritten in place on the input Proxy.
+	const in1 = wrap([human, dupWake1, dupWake2]);
+	const t1 = await h.hooks.get("context")({ messages: in1 }, h.ctx);
+	expect(t1.messages).toHaveLength(2);
+	expect(t1.messages[1]).toBe(in1[2]);
+	expect(t1.messages[1].content).toContain("Repair route geometry");
+	expect(isPerCallContextMessage(t1.messages[1])).toBe(false);
+	const projectedText = t1.messages[1].content;
+
+	// Negative control: before any assistant reply follows it, an unconsumed tail wake still updates when demand changes.
+	h.phases[0].tasks.splice(0, h.phases[0].tasks.length, { content: "Rebuild tile cache", status: "pending", schedule: { dependencies: [] } });
+	const in1b = wrap([human, dupWake1, dupWake2]);
+	const t1b = await h.hooks.get("context")({ messages: in1b }, h.ctx);
+	expect(t1b.messages).toHaveLength(2);
+	expect(t1b.messages[1]).toBe(in1b[2]);
+	expect(t1b.messages[1].content).toContain("Rebuild tile cache");
+	const finalProjectedText = t1b.messages[1].content;
+	expect(finalProjectedText).not.toBe(projectedText);
+
+	// Turn 2 & Turn 3 (consumed, fresh Proxy clones each call): dupWake1 stays dropped,
+	// dupWake2 keeps exact finalProjectedText and returns the same Proxy reference.
+	h.phases[0].tasks.length = 0;
+	const in2 = wrap([human, dupWake1, dupWake2, assistant]);
+	const t2 = await h.hooks.get("context")({ messages: in2 }, h.ctx);
+	expect(t2.messages).toHaveLength(3);
+	expect(t2.messages[1]).toBe(in2[2]);
+	expect(t2.messages[1].content).toBe(finalProjectedText);
+	expect(isPerCallContextMessage(t2.messages[1])).toBe(false);
+
+	h.phases[0].tasks.push({ content: "Completely different task", status: "pending", schedule: { dependencies: [] } });
+	const in3 = wrap([human, dupWake1, dupWake2, assistant]);
+	const t3 = await h.hooks.get("context")({ messages: in3 }, h.ctx);
+	expect(t3.messages).toHaveLength(3);
+	expect(t3.messages[1]).toBe(in3[2]);
+	expect(t3.messages[1].content).toBe(finalProjectedText);
 });
 
 test("retired approach loses its stale demand while full worker feedback reaches the next model request", async () => {
