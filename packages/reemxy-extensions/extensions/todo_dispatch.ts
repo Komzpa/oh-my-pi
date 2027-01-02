@@ -5368,30 +5368,40 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       ? `Worker activity (their session files): ${activity.slice(0, 8).map((worker) => `${worker.name} ${minutes(worker.ageMs)} ago`).join(", ")}. Reading a worker's history is not this step: results arrive by themselves, and PLAN CHECK names a worker once it is silent for ${minutes(SILENT_MS)}.`
       : "";
   };
-  const integrationFacts = async (ctx: ExtensionContext, now: number) => {
+  const integrationFacts = async (ctx: ExtensionContext, now: number): Promise<{ text: string; keyText: string }> => {
     void refreshPush(ctx);
     const local = await refreshMerge(ctx, now);
     const pushed = ownsBranchWork(ctx) && gitStateCache?.cwd === ctx.cwd && gitStateCache.state?.head === local?.head ? gitStateCache.state : null;
     const state = local ? { ...pushed, ...local } : pushed;
     const lines: string[] = [];
+    const keyLines: string[] = [];
     const sessionId = ctx.sessionManager.getHeader?.()?.id ?? "unknown";
     const headKey = `${ctx.cwd}\0${sessionId}`;
     const previousHead = lastChiefHead.get(headKey);
     if (state?.head) {
       if (previousHead && previousHead !== state.head) {
         const commits = await readGitLogSince(ctx.cwd, previousHead);
-        if (commits.length)
-          lines.push(`commits since previous chief turn (${commits.length}): ${commits.slice(0, 5).join(", ")}${commits.length > 5 ? `, … ${commits.length - 5} more` : ""}`);
+        if (commits.length) {
+          const line = `commits since previous chief turn (${commits.length}): ${commits.slice(0, 5).join(", ")}${commits.length > 5 ? `, … ${commits.length - 5} more` : ""}`;
+          lines.push(line);
+          keyLines.push(line);
+        }
       }
       lastChiefHead.set(headKey, state.head);
     }
     const runningGit = readRunningGitJobs(ctx.cwd);
     if (runningGit.length)
       lines.push(`running git job(s): ${runningGit.slice(0, 5).join(", ")}${runningGit.length > 5 ? `, … ${runningGit.length - 5} more` : ""}`);
-    if (state?.mergeHead)
-      lines.push(`merge of ${state.mergeHead} open for ${Math.round((state.mergeAgeMs ?? 0) / 60_000)} min, ${state.unmerged ?? "?"} unresolved path(s)${state.unmerged === 0 ? ": it needs only its commit (one git-pr-owner worker)" : ""}`);
-    if ((state?.unpushed ?? 0) > 0)
-      lines.push(`${state!.unpushed} commit(s) not pushed, the oldest ${Math.round((state!.oldestUnpushedAgeMs ?? 0) / 60_000)} min old`);
+    if (state?.mergeHead) {
+      const line = `merge of ${state.mergeHead} open for ${Math.round((state.mergeAgeMs ?? 0) / 60_000)} min, ${state.unmerged ?? "?"} unresolved path(s)${state.unmerged === 0 ? ": it needs only its commit (one git-pr-owner worker)" : ""}`;
+      lines.push(line);
+      keyLines.push(line);
+    }
+    if ((state?.unpushed ?? 0) > 0) {
+      const line = `${state!.unpushed} commit(s) not pushed, the oldest ${Math.round((state!.oldestUnpushedAgeMs ?? 0) / 60_000)} min old`;
+      lines.push(line);
+      keyLines.push(line);
+    }
     const sessionFile = ctx.sessionManager.getSessionFile?.();
     if (sessionFile && (state?.mergeHead || lines.length)) {
       try {
@@ -5401,7 +5411,10 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
         if (workers.length) lines.push(`${workers.length} merge/conflict/rebase worker(s) spawned in this session, ${recent.length} active in the last 24 h`);
       } catch {}
     }
-    return lines.length ? `GIT FACTS (measured now; your context may have lost the history): ${lines.join("; ")}.` : "";
+    return {
+      text: lines.length ? `GIT FACTS (measured now; your context may have lost the history): ${lines.join("; ")}.` : "",
+      keyText: keyLines.join("; ").replace(/\b\d+ min\b/g, "<minutes>"),
+    };
   };
   let activeDemand: string | null = null;
   let nativeGateRegistered = false;
@@ -6807,7 +6820,7 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       .filter((row) => row.ownership === "idle-live-owner" && row.owner && idleResumeAttempts.has(row.owner))
       .map((row) => row.owner!);
     const phases = sdk.getLatestTodoPhasesFromEntries(todoStateEntries(ctx) as never);
-    const facts = chief ? await integrationFacts(ctx, now) : "";
+    const facts = chief ? await integrationFacts(ctx, now) : { text: "", keyText: "" };
     const notice = isMain(ctx) ? returnNotice : null;
     const reviewAnswers = new Set(phases.flatMap(phase => phase.tasks).filter(row => row.schedule?.review === "user" && (latestUserRequestAt ?? (latestBranchUserMessage(ctx.sessionManager)?.at ?? 0) * 1_000) > (row.schedule.firstDeliveredAt ?? Infinity)).map(row => row.content));
     const userBlockAsked = new Set(phases.flatMap(phase => phase.tasks).filter(row => {
@@ -6830,15 +6843,21 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       decision.forecast?.expectedResourceFinish);
     if (onlyPlanFact && (!planFact || questions.length === 0)) return;
     const workOpen = Boolean(decision.prompt || phases.some((phase) => phase.tasks.some((task) => task.status === "pending" || task.status === "in_progress")));
+    const summaryCounts = chief ? {
+      open: decision.forecast?.rows.filter(row => row.status !== "completed" && row.status !== "abandoned").length ?? 0,
+      running: decision.activeTaskCount ?? 0,
+      ready: visibleRows.filter(row => row.state === "needs worker").length,
+      lost: visibleRows.filter(row => row.state === "needs worker" && row.reason === "lost").length,
+    } : null;
     const semanticKey = JSON.stringify({
       notice: notice && !notice.shown ? notice.text : null,
       chief,
-      facts: facts.replace(/\b\d+ min\b/g, "<minutes>").replace(/running git job\(s\):.*$/gm, "running git job(s): <active>"),
+      facts: facts.keyText,
       refused: chief && lastTaskDispatchRefused,
-      activeDemand: chief ? activeDemand : null,
+      activeDemand: chief && activeDemand ? activeDemand.replace(/\blast by \d+m\b/g, "last by <minutes>") : null,
       rowInstructions,
       planFact: planFact.replace(/\bSLIPPED by \d+m\b/g, "SLIPPED by <minutes>"),
-      plan: decision.key,
+      plan: summaryCounts ? [summaryCounts.open, summaryCounts.running, summaryCounts.ready, summaryCounts.lost] : decision.key,
       alarms: decision.alarms.filter((alarm) => !alarm.startsWith("overdue-todo-minute:")),
       deadline: decision.deadline ?? null,
       attemptedIdleOwners,
@@ -6852,11 +6871,8 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       kind => prompt.render(gateNoticeInstructions, { rowInstruction: true, bare: true, scopeParagraph: kind === "scope", staffingParagraph: kind === "staffing" }).trim(),
       delta => prompt.render(gateNoticeInstructions, { rowDelta: true, ...delta, multiple: "count" in delta && delta.count !== 1 }).trim());
     // The summary's explanatory paragraph never changes; the status line is the only per-note part.
-    const summary = chief ? prompt.render(leadTimeSummary, {
-      open: decision.forecast?.rows.filter(row => row.status !== "completed" && row.status !== "abandoned").length ?? 0,
-      running: decision.activeTaskCount ?? 0,
-      ready: visibleRows.filter(row => row.state === "needs worker").length,
-      lost: visibleRows.filter(row => row.state === "needs worker" && row.reason === "lost").length,
+    const summary = summaryCounts ? prompt.render(leadTimeSummary, {
+      ...summaryCounts,
       forecast: null,
     }).trim() : "";
     const content = [
@@ -6865,7 +6881,7 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       ...(notice && !notice.shown ? [notice.text] : []),
       ...(summary ? [deliveredWindow ? summary.split("\n")[0]! : summary] : []),
       ...(projected.text ? [projected.text] : []),
-      ...(facts ? [facts] : []),
+      ...(facts.text ? [facts.text] : []),
       ...(chief && lastTaskDispatchRefused ? ["The last task dispatch was refused; bounded work is open to you until the ready row can be dispatched."] : []),
       ...(chief && activeDemand ? [`NEXT STEP (advice; no call is skipped or refused for it): ${activeDemand}`] : []),
     ].join("\n");
