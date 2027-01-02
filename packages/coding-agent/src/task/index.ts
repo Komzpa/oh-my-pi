@@ -1,5 +1,5 @@
 import { stripOmpCollisionSuffixChain } from "./id-collision";
-import { findTodoExecutorTarget } from "../tools/todo-executor";
+import { findTodoExecutorTarget, NON_EXECUTOR_AGENT_PROFILES } from "../tools/todo-executor";
 import { todoInfraBreaker, todoWorkAttempts, todoAttemptIsInfra } from "@oh-my-pi/pi-tui/tools/todo-schedule";
 import infraBreakerTemplate from "../prompts/tools/task-infra-breaker.md" with { type: "text" };
 import { formatSpawnRefusal } from "./spawn-refusal";
@@ -1058,6 +1058,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const task = findTodoExecutorTarget(phases, {
 			workerId: params.name ?? "",
 			row: params.row,
+			agentProfile: params.agent ?? this.#defaultAgent(),
 			taskText: params.task,
 			startedAt: 0,
 		});
@@ -1128,10 +1129,12 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const history = row?.schedule?.attemptHistory ?? [];
 		const requested = params.name?.trim() || generateTaskName();
 		const agent = this.#discoveredAgents.find(agent => agent.name === params.agent);
-		// Audit/read-only invocations are not retries of the row's producer.
+		// Audit, advisory, and read-only invocations are not retries of the row's producer.
+		const profile = params.agent ?? this.#defaultAgent();
 		if (
 			!history.length ||
-			isReadOnlyWorkerRole(params.agent ?? this.#defaultAgent()) ||
+			isReadOnlyWorkerRole(profile) ||
+			NON_EXECUTOR_AGENT_PROFILES.has(profile) ||
 			params.readOnly === true ||
 			(agent && isReadOnlyDispatch(agent))
 		) {

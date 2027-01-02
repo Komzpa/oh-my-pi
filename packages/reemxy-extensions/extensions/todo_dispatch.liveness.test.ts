@@ -43,7 +43,7 @@ import {
   formatTaskForecast,
   forecastTodoPlan,
 } from "@oh-my-pi/pi-tui/tools/todo-schedule";
-import todoDispatch, { decideGateCall, parseTodoOverride } from "./todo_dispatch";
+import todoDispatch, { decideGateCall, parseTodoOverride, speculativeTaskRows } from "./todo_dispatch";
 
 function branchMock(getBranch: () => unknown[]) {
   return {
@@ -534,5 +534,75 @@ test("decideGateCall: allowed implies a satisfied remedy; refused names every ga
         for (const g of subset) expect(v.reason ?? "").toContain(g.id);
       }
     }
+  }
+}, 60_000);
+
+test("plan-doctor and retro-facilitator listing open rows are not bound, blocked by liveOwner/reviewDebt, or mutated", async () => {
+  const rowTitle = "Measure F01 and F06-canonical cold upload-to-publish under 300s";
+  const phases = [
+    {
+      name: "WindowSeat takeover",
+      tasks: [
+        {
+          content: rowTitle,
+          status: "in_progress",
+          schedule: {
+            owner: "SpeedUpLiveLayerUpsert-38",
+            review: "user",
+            estimate: { optimisticSeconds: 60, likelySeconds: 120, pessimisticSeconds: 180, confidence: 0.7, basis: "test" },
+            resources: ["/home/kom/proj/maumap/windowseat"],
+          },
+        },
+      ],
+    },
+  ];
+  for (const agent of ["plan-doctor", "retro-facilitator"]) {
+    expect(
+      speculativeTaskRows({ name: "ReplanLaunchReadiness", agent, task: `# Open rows\n- ${rowTitle}` }, phases),
+    ).toEqual([]);
+  }
+  // Negative control: a writer listing the open row still resolves it.
+  expect(
+    speculativeTaskRows({ name: "FreshMeasure", agent: "coder", task: `Execute ${rowTitle}` }, phases).map((r) => r.content),
+  ).toEqual([rowTitle]);
+
+  const handlers = new Map();
+  const branch = [
+    { type: "custom", customType: "todo-state", data: { phases } },
+  ];
+  const jobs = {
+    running: [{ id: "SpeedUpLiveLayerUpsert-38", agentId: "SpeedUpLiveLayerUpsert-38", agent: "coder", type: "task", label: rowTitle, startTime: Date.now() - 10_000 }],
+    recent: [],
+  };
+  const api = {
+    on: (name, hook) => handlers.set(name, hook),
+    getActiveTools: () => ["todo", "task", "read", "write"],
+    appendEntry: (customType, data) => branch.push({ type: "custom", customType, data }),
+    sendMessage: () => {},
+    registerSoftToolRequirementProvider: () => {},
+    pi: sdk,
+  };
+  todoDispatch(api);
+  const ctx = {
+    cwd: (repos ??= { clean: makeRepo("clean"), resolvedStale: makeRepo("clean") }).clean,
+    sessionManager: { getHeader: () => ({ id: "liveness-plan-doctor" }), ...branchMock(() => branch), getSessionFile: () => undefined },
+    getAsyncJobSnapshot: () => jobs,
+    getTaskMaxConcurrency: () => 20,
+    isIdle: () => false,
+    hasPendingMessages: () => false,
+    setTimeout: () => ({}),
+    clearTimer: () => undefined,
+  };
+  try {
+    const taskText = `# Open rows\n- ${rowTitle}`;
+    for (const agent of ["plan-doctor", "retro-facilitator"]) {
+      const input = { tasks: [{ name: "ReplanLaunchReadiness", agent, task: taskText }] };
+      const out = await handlers.get("tool_call")({ toolName: "task", toolCallId: `pd-${agent}`, input }, ctx);
+      expect(out?.block, `${agent} must not be blocked by liveOwner or reviewDebt: ${out?.reason ?? ""}`).not.toBe(true);
+      const effectiveTask = out?.input?.tasks?.[0]?.task ?? taskText;
+      expect(effectiveTask).toBe(taskText);
+    }
+  } finally {
+    handlers.get("session_shutdown")?.({}, ctx);
   }
 }, 60_000);

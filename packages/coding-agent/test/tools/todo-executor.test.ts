@@ -1,5 +1,9 @@
 import { expect, it } from "bun:test";
-import { applyTodoExecutorObservation, findRespawnOwnerRows } from "../../src/tools/todo-executor";
+import {
+	applyTodoExecutorObservation,
+	findRespawnOwnerRows,
+	findTodoExecutorTarget,
+} from "../../src/tools/todo-executor";
 import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
 
 it("persists a linked worker's profile, resolved model and actual lifecycle times on one row", () => {
@@ -492,4 +496,80 @@ it("implicit reviewers cannot acquire a writer row through historical ids or col
 		runningWorkerIds: new Set(["Review"]),
 	});
 	expect(assigned?.[0]?.tasks[0]?.schedule?.owner).toBe("Review");
+});
+
+it("plan-doctor and retro-facilitator do not bind to open rows mentioned in taskText", () => {
+	const rowTitle = "Measure F01 and F06-canonical cold upload-to-publish under 300s";
+	const phases: TodoPhase[] = [
+		{
+			name: "Takeover",
+			tasks: [
+				{
+					content: rowTitle,
+					status: "pending",
+					schedule: {
+						owner: "SpeedUpLiveLayerUpsert-38",
+						attemptHistory: [
+							{
+								attemptId: "a1",
+								workerName: "SpeedUpLiveLayerUpsert",
+								resolvedModel: "test",
+								effort: "medium",
+								startedAt: 10,
+								finishedAt: 20,
+								durationMs: 10,
+								terminalStatus: "failed",
+								deliverablePaths: [],
+							},
+						],
+					},
+				},
+			],
+		},
+	];
+	const taskText = `# Open rows\n- ${rowTitle}`;
+
+	for (const agentProfile of ["plan-doctor", "retro-facilitator"]) {
+		expect(
+			findTodoExecutorTarget(phases, {
+				workerId: "ReplanLaunchReadiness",
+				agentProfile,
+				taskText,
+				startedAt: 30,
+				runningWorkerIds: new Set(["ReplanLaunchReadiness"]),
+			}),
+		).toBeUndefined();
+		expect(
+			applyTodoExecutorObservation(phases, {
+				workerId: "ReplanLaunchReadiness",
+				agentProfile,
+				taskText,
+				startedAt: 30,
+				runningWorkerIds: new Set(["ReplanLaunchReadiness"]),
+			}),
+		).toBeUndefined();
+	}
+
+	// Negative control: an executor role with the same taskText still binds.
+	expect(
+		findTodoExecutorTarget(phases, {
+			workerId: "FreshMeasureWorker",
+			agentProfile: "coder",
+			taskText,
+			startedAt: 30,
+			runningWorkerIds: new Set(["FreshMeasureWorker"]),
+		})?.content,
+	).toBe(rowTitle);
+
+	// Explicit row: still binds even for plan-doctor.
+	expect(
+		findTodoExecutorTarget(phases, {
+			workerId: "ExplicitPlanDoc",
+			row: rowTitle,
+			agentProfile: "plan-doctor",
+			taskText,
+			startedAt: 30,
+			runningWorkerIds: new Set(["ExplicitPlanDoc"]),
+		})?.content,
+	).toBe(rowTitle);
 });

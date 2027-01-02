@@ -92,6 +92,13 @@ export function validateTodoExecutorRow(phases: readonly TodoPhase[], row: strin
 	return undefined;
 }
 
+export const NON_EXECUTOR_AGENT_PROFILES: ReadonlySet<string> = new Set([
+	"reviewer",
+	"qa-auditor",
+	"plan-doctor",
+	"retro-facilitator",
+]);
+
 export function findTodoExecutorTarget(
 	phases: readonly TodoPhase[],
 	observation: TodoExecutorObservation,
@@ -108,19 +115,19 @@ export function findTodoExecutorTarget(
 		return matches.length === 1 ? matches[0] : undefined;
 	}
 	const open = allTasks.filter(task => isOpenStatus(task.status));
-	// A runtime review can share a writer's collision base or appear in its history.
-	// Only a current exact assignment (or the explicit row above) staffs a reviewer.
-	const review = ["reviewer", "qa-auditor"].includes(observation.agentProfile ?? "");
+	// Runtime reviews and plan-advisory roles can mention open rows or share a collision base.
+	// Only a current exact assignment (or the explicit row above) staffs them.
+	const nonExecutor = NON_EXECUTOR_AGENT_PROFILES.has(observation.agentProfile ?? "");
 	const existing = open.filter(task =>
-		review
+		nonExecutor
 			? task.schedule?.owner === observation.workerId || task.schedule?.executor?.workerId === observation.workerId
 			: todoMatchesObservedWorker(task, observation),
 	);
 	if (existing.length > 0) return existing.length === 1 ? existing[0] : undefined;
 
-	// Runtime reviews mention the row as their subject, not as an execution assignment.
-	// An explicit row/owner binding above still permits a deliberately staffed review row.
-	if (review) return undefined;
+	// Runtime reviews and plan-advisory roles mention rows as their subject, not as an execution assignment.
+	// An explicit row/owner binding above still permits a deliberately staffed row.
+	if (nonExecutor) return undefined;
 	const openTasks = open.filter(task => !isOwnedByAnotherRunningWorker(task, observation));
 	const description = observation.description?.trim();
 	if (description) {
