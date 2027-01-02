@@ -26,7 +26,6 @@ import { getLatestTodoPhasesFromEntries, readTodoArchiveState, getLiveTodoBranch
 import { getTodoPlanCalibrationStore } from "@oh-my-pi/pi-coding-agent/tools/todo-plan-calibration";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { realizesPriorityServiceTier } from "@oh-my-pi/pi-ai";
-import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { availableParallelism } from "node:os";
 import type { AsyncJobSnapshot } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
@@ -2631,6 +2630,8 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
   // Legacy hosts can render advice, but cannot safely schedule autonomous wakes until upgraded.
   let cachedStatic: { key: string; text: string } | null = null;
   let cachedDecision: { key: string; decision: DispatchDecision } | null = null;
+  const actionWakeProjection = new WeakMap<object, AgentMessage | null>();
+  const staffingProjection = new WeakMap<object, AgentMessage | null>();
   let pendingAutoForecastMissAt: number | null = null;
   let lastWakeKey: string | null = null;
   let persistedChildren: PersistedChild[] = [];
@@ -6974,9 +6975,10 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
     // Keep the journal and actual user/peer/worker messages untouched.
     const isIgnoredDemand = message => message.role === "custom" && message.customType === "todo-dispatch-ignored" && message.attribution === "agent";
     let messages = isMain(ctx) && event.messages.some(isIgnoredDemand) ? event.messages.filter(message => !isIgnoredDemand(message)) : event.messages;
-    // Queue replacement ends at delivery. Project only the current dispatcher snapshot,
-    // and collapse identical no-tool replies inside uninterrupted internal-wake exchanges.
-    // Human/peer input, visible notices and tool work are lossless sequence boundaries.
+    // Keep consumed wakes and assistant replies untouched so Anthropic prompt caching
+    // and signed thinking prefix bindings remain append-only. Only unconsumed tail wakes
+    // are deduplicated/refreshed, and their rendered form is frozen via WeakMap once
+    // an assistant reply follows them.
     const isActionWake = message => message.role === "custom" && message.customType === "todo-dispatch-action-required" && message.display === false && message.attribution === "agent";
     if (isMain(ctx) && messages.some(isActionWake)) {
       const lastAssistantIndex = messages.findLastIndex(message => message.role === "assistant");
@@ -6987,35 +6989,27 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
           break;
         }
       }
-      const latestUnconsumed = latestUnconsumedIndex !== -1 ? messages[latestUnconsumedIndex] : undefined;
-      const decision = currentDecision(ctx);
-      const demand = wakeDemand(todoPhases(ctx), runningOwnerNames(ctx), Date.now(), decision.deadline?.deadlineAt, decision.forecast?.expectedResourceFinish, pendingWorkerQuestions(ctx), ctx);
-      const receipt = recoveryReceipt(ctx);
+      const decision = latestUnconsumedIndex !== -1 ? currentDecision(ctx) : undefined;
+      const demand = latestUnconsumedIndex !== -1 && decision
+        ? wakeDemand(todoPhases(ctx), runningOwnerNames(ctx), Date.now(), decision.deadline?.deadlineAt, decision.forecast?.expectedResourceFinish, pendingWorkerQuestions(ctx), ctx)
+        : undefined;
+      const receipt = demand ? recoveryReceipt(ctx) : undefined;
       const misses = demand && receipt?.key === demand.key ? receipt.misses : 0;
-      const removed = new Set<number>();
-      const replies = new Map<string, number>();
-      let pendingWake = false;
-      for (const [index, message] of messages.entries()) {
-        if (isActionWake(message)) {
-          if (index !== latestUnconsumedIndex || !demand) removed.add(index);
-          pendingWake = true;
-        } else if (pendingWake && message.role === "assistant" && message.content.every(part => part.type === "text" || part.type === "thinking") && !message.errorMessage && message.stopReason !== "error" && message.stopReason !== "aborted") {
-          const identity = JSON.stringify(message.content);
-          const previous = replies.get(identity);
-          if (previous !== undefined) removed.add(previous);
-          replies.set(identity, index);
-          pendingWake = false;
-        } else {
-          replies.clear();
-          pendingWake = false;
+      const rendered = demand ? prompt.render(dispatchWakeInstructions, { ...demand, misses, escalation: misses > 0 }).trim() : undefined;
+      messages = messages.flatMap((message, index) => {
+        if (!isActionWake(message)) return [message];
+        if (index <= lastAssistantIndex) {
+          if (!actionWakeProjection.has(message)) return [message];
+          const stable = actionWakeProjection.get(message);
+          return stable ? [stable] : [];
         }
-      }
-      messages = messages.filter((_message, index) => !removed.has(index)).map(message => {
-        if (message !== latestUnconsumed || !demand) return message;
-        const content = prompt.render(dispatchWakeInstructions, { ...demand, misses, escalation: misses > 0 }).trim();
-        const projected = { ...message, content };
-        markPerCallContextMessage(projected);
-        return projected;
+        if (index !== latestUnconsumedIndex || !rendered) {
+          actionWakeProjection.set(message, null);
+          return [];
+        }
+        const projected = rendered === message.content ? message : { ...message, content: rendered };
+        actionWakeProjection.set(message, projected);
+        return [projected];
       });
     }
     const lastAssistantIndexForStaffing = messages.findLastIndex(message => message.role === "assistant");
@@ -7026,15 +7020,28 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
         break;
       }
     }
-    if (isMain(ctx) && lastUnconsumedStaffingIndex !== -1) {
-      const phases = todoPhases(ctx);
-      const refusals = assignedResourceRefusals(phases, ctx);
-      const rows = staffingRows(phases, leadDisplayContext(ctx, phases, currentDecision(ctx))).filter(row => !refusals.has(row.content));
-      const rendered = rows.length ? prompt.render(gateNoticeInstructions, staffingData(rows)).trim() : undefined;
+    if (isMain(ctx) && messages.some(isStaffing)) {
+      let rendered: string | undefined;
+      if (lastUnconsumedStaffingIndex !== -1) {
+        const phases = todoPhases(ctx);
+        const refusals = assignedResourceRefusals(phases, ctx);
+        const rows = staffingRows(phases, leadDisplayContext(ctx, phases, currentDecision(ctx))).filter(row => !refusals.has(row.content));
+        rendered = rows.length ? prompt.render(gateNoticeInstructions, staffingData(rows)).trim() : undefined;
+      }
       messages = messages.flatMap((message, index) => {
-        if (index <= lastAssistantIndexForStaffing || !isStaffing(message)) return [message];
-        if (index !== lastUnconsumedStaffingIndex || !rendered) return [];
-        return [rendered === message.content ? message : { ...message, content: rendered }];
+        if (!isStaffing(message)) return [message];
+        if (index <= lastAssistantIndexForStaffing) {
+          if (!staffingProjection.has(message)) return [message];
+          const stable = staffingProjection.get(message);
+          return stable ? [stable] : [];
+        }
+        if (index !== lastUnconsumedStaffingIndex || !rendered) {
+          staffingProjection.set(message, null);
+          return [];
+        }
+        const projected = rendered === message.content ? message : { ...message, content: rendered };
+        staffingProjection.set(message, projected);
+        return [projected];
       });
     }
     // Retire generated scope/deadline questions from older sessions. A slipped
