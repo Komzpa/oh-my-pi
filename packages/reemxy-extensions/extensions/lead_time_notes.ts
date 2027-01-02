@@ -24,12 +24,20 @@ function readIdentity(entry: TimedNoteMessage): TimedNoteIdentity | undefined {
 	return Number.isFinite(timestamp) ? { semanticKey: details.semanticKey, timestamp } : undefined;
 }
 
-function latestIdentity(ctx: TimedNoteContext, customType: string): TimedNoteIdentity | undefined {
+const recentEmitted = new WeakMap<object, Map<string, TimedNoteIdentity>>();
+
+function latestIdentity(ctx: TimedNoteContext, customType: string, now?: number): TimedNoteIdentity | undefined {
+	let persisted: TimedNoteIdentity | undefined;
 	for (const entry of selectBranchNewestFirst(ctx.sessionManager, metadata => metadata.type === "custom_message" && (metadata.customType === undefined || metadata.customType === customType))) {
 		if (entry?.type !== "custom_message" || entry.customType !== customType) continue;
-		return readIdentity(entry);
+		persisted = readIdentity(entry);
+		break;
 	}
-	return undefined;
+	const inFlight = recentEmitted.get(ctx.sessionManager)?.get(customType);
+	if (inFlight && (now === undefined || inFlight.timestamp <= now) && (persisted === undefined || inFlight.timestamp >= persisted.timestamp)) {
+		return inFlight;
+	}
+	return persisted;
 }
 
 export function shouldAppendTimedNote(
@@ -57,7 +65,7 @@ export async function appendTimedNote(
 ): Promise<boolean> {
 	if (!content.trim()) return false;
 	const identity = Bun.hash(semanticKey).toString(16);
-	if (!force && !shouldAppendTimedNote(latestIdentity(ctx, customType), identity, now, workOpen)) return false;
+	if (!force && !shouldAppendTimedNote(latestIdentity(ctx, customType, now), identity, now, workOpen)) return false;
 	const delivery = { deliverAs: "aside" as const, triggerTurn: false, interruptWait: false, supersedes: customType };
 	await pi.sendMessage(
 		{
@@ -69,12 +77,18 @@ export async function appendTimedNote(
 		},
 		delivery,
 	);
+	let byType = recentEmitted.get(ctx.sessionManager);
+	if (!byType) {
+		byType = new Map();
+		recentEmitted.set(ctx.sessionManager, byType);
+	}
+	byType.set(customType, { semanticKey: identity, timestamp: now });
 	return true;
 }
 
 /** True when the note would be delivered; lets the caller skip building its body otherwise. */
 export function timedNoteDue(ctx: TimedNoteContext, customType: string, semanticKey: string, workOpen: boolean, now = Date.now()): boolean {
-	return shouldAppendTimedNote(latestIdentity(ctx, customType), Bun.hash(semanticKey).toString(16), now, workOpen);
+	return shouldAppendTimedNote(latestIdentity(ctx, customType, now), Bun.hash(semanticKey).toString(16), now, workOpen);
 }
 
 /** What a delivered note already told the model: a row signature per row and the shared paragraphs it carried. */
