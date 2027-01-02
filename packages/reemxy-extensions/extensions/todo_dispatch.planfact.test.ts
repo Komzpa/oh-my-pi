@@ -163,3 +163,51 @@ test("overdue minute drift does not re-emit an unchanged time note inside five m
     expect(sent[2].message.content).toContain("SLIPPED by 21m");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
+
+test("non-task background job churn does not re-emit an unchanged time note inside five minutes", async () => {
+  let current = now;
+  clock = spyOn(Date, "now").mockImplementation(() => current);
+  const cwd = await mkdtemp(join(tmpdir(), "planfact-jobchurn-"));
+  const plan = [{ name: "Ship", tasks: [{ content: "Publish", status: "blocked", blocker: "May I publish?", schedule: { owner: "PushWorker", reestimateCount: 0, cumulativeReestimateCount: 3 } }] }];
+  const branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: { phases: plan } } }];
+  const handlers = new Map();
+  const sent = [];
+  let running = [];
+  const api = {
+    on: (event, handler) => handlers.set(event, handler), getActiveTools: () => ["task", "todo"],
+    pi: { forecastTodoPlan, formatPlanForecast, formatTaskForecast, getLatestTodoPhasesFromEntries, readGoalDeadline: () => ({ goalId: "goal", deadlineAt: now - 15 * 60_000 }) },
+    appendEntry: () => {},
+    sendMessage: (message, options) => {
+      sent.push({ message, options });
+      branch.push({ type: "custom_message", ...message, timestamp: new Date(current).toISOString() });
+    },
+  };
+  const ctx = { cwd, sessionManager: { getHeader: () => ({ id: "root" }), getBranch: () => branch },
+    getAsyncJobSnapshot: () => ({ running, recent: [] }), getTaskMaxConcurrency: () => 4,
+    isIdle: () => false, hasPendingMessages: () => false, setTimeout: () => ({}), clearTimer: () => {},
+    getLastAssistantText: () => "Nothing new. Still waiting." };
+  try {
+    await todoDispatch(api);
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(1);
+
+    // 10s later: a non-task bash job starts with a new label/startTime -> must NOT re-emit.
+    current = now + 10_000;
+    running = [{ id: "bash-1", type: "bash", status: "running", label: "ls -la", startTime: current }];
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(1);
+
+    // 20s later: the non-task bash job exits -> must NOT re-emit.
+    current = now + 20_000;
+    running = [];
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(1);
+
+    // Negative control: a real task worker starts -> activeTaskCount changes 0 -> 1 -> emits immediately.
+    current = now + 30_000;
+    running = [{ id: "PushWorker", type: "task", status: "running", label: "Publish", startTime: current }];
+    await handlers.get("agent_end")({}, ctx);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].message.content).toContain("1 active worker");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
