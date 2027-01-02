@@ -1802,6 +1802,7 @@ export function speculativeTaskRows(item: Record<string, unknown>, phases: Dispa
   if (typeof item.row === "string") return rows.filter(row => row.content === item.row);
   const preview = item.previewIntegration as { task?: string } | undefined;
   if (typeof preview?.task === "string") return rows.filter((row) => row.content === preview.task);
+  if (isPlanAdvisoryAgent(item)) return [];
   const taskText = typeof item.task === "string" ? item.task : undefined;
   // Packet Row wins over a worker name previously bound to another row. Same resolver TaskTool uses.
   if (taskPacketRow(taskText, rows.map(row => String(row.content ?? ""))) !== undefined) {
@@ -1836,8 +1837,12 @@ function readOnlyAudit(item: Record<string, unknown>): boolean {
   return ["qa-auditor", "reviewer", "gate-runner"].includes(String(item.agent ?? "").toLowerCase());
 }
 
+function isPlanAdvisoryAgent(item: Record<string, unknown>): boolean {
+  return ["plan-doctor", "retro-facilitator"].includes(String(item.agent ?? "").toLowerCase());
+}
+
 export function missingSpeculativeReview(item: Record<string, unknown>, phases: DispatchTodoPhases, boundRow?: Record<string, unknown>): string | undefined {
-  if (readOnlyAudit(item)) return;
+  if (readOnlyAudit(item) || isPlanAdvisoryAgent(item)) return;
   const rows = boundRow ? [boundRow] : speculativeTaskRows(item, phases);
   for (const row of rows) {
     const schedule = row.schedule as { dependencies?: string[]; speculativeOn?: string } | undefined;
@@ -5774,7 +5779,7 @@ export default async function todoDispatch(pi: ExtensionAPI, options: { external
       for (const item of taskItems(event.input)) {
         const matchedRows = speculativeTaskRows(item, phases);
         const reviewDebt = phases.flatMap((phase) => phase.tasks).some((row) => row.schedule?.review === "user" && row.status !== "completed" && row.status !== "abandoned");
-        if (!matchedRows.length && reviewDebt && item.readOnly !== true && !readOnlyAudit(item)) {
+        if (!matchedRows.length && reviewDebt && item.readOnly !== true && !readOnlyAudit(item) && !isPlanAdvisoryAgent(item)) {
           return { block: true, reason: "Task does not match a scheduled row while user-review work remains open. Add and schedule the new row, or name the exact existing row." };
         }
         for (const row of matchedRows) {
