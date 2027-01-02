@@ -28,6 +28,7 @@ import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/o
 import type { HarmonyAuditEvent } from "@oh-my-pi/pi-ai/utils/harmony-leak";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { logger } from "@oh-my-pi/pi-utils";
+import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 import {
 	abortReasonText,
 	agentLoop,
@@ -1764,6 +1765,7 @@ export class Agent {
 	/** Nonblocking snapshot of the latest results, including provisional payloads while transforms are pending. */
 	#updateAssistantToolCallArguments(toolCallId: string, args: unknown): void {
 		if (!args || typeof args !== "object" || Array.isArray(args)) return;
+		const incoming = args as Record<string, unknown>;
 		const candidates = [
 			...(this.#state.streamMessage?.role === "assistant" ? [this.#state.streamMessage] : []),
 			...this.#state.messages.slice().reverse(),
@@ -1772,7 +1774,19 @@ export class Agent {
 			if (message.role !== "assistant") continue;
 			const toolCall = message.content.find(block => block.type === "toolCall" && block.id === toolCallId);
 			if (!toolCall || toolCall.type !== "toolCall") continue;
-			toolCall.arguments = structuredClone(args as Record<string, unknown>);
+			const existing =
+				toolCall.arguments && typeof toolCall.arguments === "object" && !Array.isArray(toolCall.arguments)
+					? (toolCall.arguments as Record<string, unknown>)
+					: undefined;
+			// Tool execution strips harness-internal INTENT_FIELD ("i") before dispatch;
+			// preserve the model-emitted intent on the wire toolCall so Anthropic replay,
+			// prompt caching, and signed thinking prefix bindings stay byte-identical.
+			const merged =
+				existing && Object.hasOwn(existing, INTENT_FIELD) && !Object.hasOwn(incoming, INTENT_FIELD)
+					? { [INTENT_FIELD]: existing[INTENT_FIELD], ...incoming }
+					: incoming;
+			if (existing && Bun.deepEquals(existing, merged)) return;
+			toolCall.arguments = structuredClone(merged);
 			return;
 		}
 	}

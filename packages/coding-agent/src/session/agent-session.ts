@@ -130,6 +130,7 @@ import {
 	withFileLock,
 } from "@oh-my-pi/pi-utils";
 import { writeArchive } from "@oh-my-pi/pi-utils/ar";
+import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 import { frameDataBytesBudget, readerIncludesThinking } from "@oh-my-pi/snapcompact";
 import type { AdvisorConfig } from "@oh-my-pi/pi-tui/overlays/advisor-config";
 import type { ModelRoleLookup } from "@oh-my-pi/pi-tui/overlays/model-browser";
@@ -4819,8 +4820,18 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const original = entry.message.content.find(
 				block => block.type === "toolCall" && block.id === event.toolCallId,
 			);
-			if (original?.type === "toolCall" && JSON.stringify(original.arguments) !== JSON.stringify(event.args))
-				data.effectiveArguments = event.args;
+			if (original?.type === "toolCall") {
+				const effectiveArgs =
+					isRecord(original.arguments) &&
+					isRecord(event.args) &&
+					Object.hasOwn(original.arguments, INTENT_FIELD) &&
+					!Object.hasOwn(event.args, INTENT_FIELD)
+						? { [INTENT_FIELD]: original.arguments[INTENT_FIELD], ...event.args }
+						: event.args;
+				if (!Bun.deepEquals(original.arguments, effectiveArgs)) {
+					data.effectiveArguments = effectiveArgs;
+				}
+			}
 			break;
 		}
 		// The assistant message already persists the full arguments; store only

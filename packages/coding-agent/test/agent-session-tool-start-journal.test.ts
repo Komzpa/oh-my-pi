@@ -6,6 +6,7 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { TOOL_EXECUTION_START_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 import { getTestModel } from "./helpers/model-fixtures";
 
@@ -105,4 +106,30 @@ it("does not reuse an older matching draft past the closest assistant", async ()
 	});
 	await start({ command: "effective" });
 	expect(latestMarker(manager)).not.toHaveProperty("effectiveArguments");
+});
+
+it("does not record effectiveArguments when tool execution only strips intent, and preserves intent on real rewrites", async () => {
+	const { manager, start } = setup();
+	const assistant = createAssistantMessage("");
+	assistant.content = [
+		{
+			type: "toolCall",
+			id: "call",
+			name: "bash",
+			arguments: { [INTENT_FIELD]: "Checking status", command: "git status" },
+		},
+	];
+	assistant.stopReason = "toolUse";
+	manager.appendMessage(assistant);
+	manager.appendCustomEntry("bookkeeping", {});
+
+	await start({ command: "git status" });
+	expect(latestMarker(manager)).not.toHaveProperty("effectiveArguments");
+
+	await start({ command: "git status --short" });
+	expect(latestMarker(manager)).toMatchObject({
+		toolCallId: "call",
+		toolName: "bash",
+		effectiveArguments: { [INTENT_FIELD]: "Checking status", command: "git status --short" },
+	});
 });
