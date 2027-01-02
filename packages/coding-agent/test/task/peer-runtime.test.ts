@@ -280,3 +280,62 @@ it("reconciles early unhooked edits and deletions without attributing untouched 
 		else process.env.OMP_PEER_STARTUP_WATCH = previousWatch;
 	}
 });
+
+it("sends peer-coordination notices as non-waking, non-interrupting asides while preserving clash handover checks", async () => {
+	using temp = TempDir.createSync("@omp-peer-passive-aside-");
+	const root = path.resolve(temp.path());
+	expect(Bun.spawnSync(["git", "init", "-q", "--initial-branch=main", root]).exitCode).toBe(0);
+	const registry = new AgentRegistry();
+	registry.register({
+		id: "advisor",
+		displayName: "plan-doctor",
+		kind: "sub",
+		parentId: "parent",
+		session: null,
+		status: "running",
+		history: {
+			peerCoordination: { task: "Plan", profile: "plan-doctor", scope: { root, paths: ["src"] }, touched: [] },
+		},
+	});
+	const sent: Array<{ message: unknown; options: unknown }> = [];
+	const session = {
+		subscribe: () => () => {},
+		sendCustomMessage: async (message: unknown, options: unknown) => {
+			sent.push({ message, options });
+			return true;
+		},
+	} as unknown as AgentSession;
+	const runtime = new PeerRuntime(session, "advisor", root, registry);
+	try {
+		await runtime.initialize();
+		// Sibling join triggers a peer-coordination notice; it must never wake a finished 0-tool answer or interrupt wait.
+		registry.register({
+			id: "sibling",
+			displayName: "coder",
+			kind: "sub",
+			parentId: "parent",
+			session: null,
+			status: "running",
+			history: {
+				peerCoordination: { task: "Code", profile: "coder", scope: { root, paths: ["src"] }, touched: [] },
+			},
+		});
+		await Promise.resolve();
+		expect(sent.length).toBeGreaterThanOrEqual(1);
+		for (const call of sent) {
+			expect(call.message).toMatchObject({ customType: "peer-coordination", display: false });
+			expect(call.options).toEqual({
+				deliverAs: "aside",
+				triggerTurn: false,
+				interruptWait: false,
+				wakeIdle: false,
+			});
+		}
+		// Negative control: unresolved file clash still refuses handover.
+		const file = path.join(root, "src/overlap.ts");
+		runtime.touch(file);
+		expect(await runtime.checkHandover(undefined)).toContain(`path:${file}`);
+	} finally {
+		runtime.dispose();
+	}
+});
